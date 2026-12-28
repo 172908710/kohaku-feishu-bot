@@ -1,0 +1,65 @@
+# 一个飞书会话的 AI：feishu-router 照这个模板给每个会话建一个，不单独列出来启动。
+#
+# router 建 AI 时把下面 feishu_feed 的 conversations 换成那一个会话。直接拿这份配置
+# 启动的话，要先把 conversations 改成只有一个会话，否则收不到任何飞书内容。
+# 凭证和允许名单：在 KT 设置页的「飞书机器人」里填写。
+# 自己写配置时也请带上 feishu_guard 和 sandbox：漏了的话，feishu_feed 交消息前会自己装上；
+# 停止再启动后把 feishu_feed 装回去的也是 feishu_guard。tool_format 要保持 native。
+
+name: feishu-chat
+version: "0.3.1"
+
+controller:
+  llm: "${KT_LLM_PROFILE:}"
+  tool_format: native
+  ephemeral: false
+  max_messages: 0
+
+system_prompt_file: prompts/system.md
+
+# 聊天消息从 feishu_feed 进来，不从这里。
+input:
+  type: none
+
+# 普通文字输出是「内心想法」，只显示在控制台/面板上，不会发到飞书。
+output:
+  type: stdout
+
+triggers:
+  - name: feishu_feed
+    type: package
+    module: kohaku_feishu.trigger
+    class: FeishuFeedTrigger
+    conversations: all
+    hold: true
+    mid_turn: true
+    images: true
+    backfill: 20
+    # 启动时，10 分钟内收到、还没看过的消息主动回，更早的等对方下次发言时一并给；改分钟数即可（router 模式改 router 的配置）。
+    unseen_history: "recent:10"
+
+tools:
+  - name: feishu_send
+    type: package
+    module: kohaku_feishu.tools
+    class: FeishuSendTool
+  - name: feishu_history
+    type: package
+    module: kohaku_feishu.tools
+    class: FeishuHistoryTool
+
+plugins:
+  # 飞书里的人可以引导这个 AI，而它跑在装机器人的电脑上。这个插件让它只能用
+  # feishu_send、feishu_history，
+  # 界面和配置都关不掉、放不开（要拆只能在这台电脑上改程序文件或卸载插件）；
+  # 停止再启动后把 feishu_feed 装回去的也是它。
+  - name: feishu_guard
+    type: package
+    module: kohaku_feishu.plugins.guard
+    class: FeishuGuardPlugin
+  # KT 自带的沙箱，锁在最严的一档：不能读写文件、不能联网、不能运行程序。
+  # 同样关不掉；漏写了的话，feishu_feed 交消息前会自己装上。
+  - name: sandbox
+    type: package
+    module: kohaku_feishu.plugins.sandbox
+    class: FeishuSandboxPlugin

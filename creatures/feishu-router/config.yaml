@@ -1,0 +1,37 @@
+# 每个飞书会话一个 AI。要启动的就是这一个。
+#
+# 这个 creature 自己不说话。它的 feishu_router 插件会给每个被允许的
+# 会话建一个 AI（模板 feishu-chat，稳定 id feishu-<appid>-<kind>-<ident>），
+# 每个会话有自己的上下文和会话文件，互相看不到。
+# 在 kt serve 里运行（或 kt run）；需要一个 Terrarium 引擎。
+#
+# 一个接飞书的 AI 只能负责一个会话；feishu-chat 只是下面的模板。
+#
+# 模板（feishu-chat）自带 feishu_guard 和锁死的 sandbox；换成自己的模板时也请带上
+# （漏了的话，feishu_feed 交消息前会自己装上）。停止再启动后把 feishu_feed 装回去的
+# 是 feishu_guard。
+
+name: feishu-router
+version: "0.3.1"
+
+controller:
+  llm: "${KT_LLM_PROFILE:}"
+  tool_format: native
+
+input:
+  type: none
+
+output:
+  type: stdout
+
+plugins:
+  - name: feishu_router
+    type: package
+    module: kohaku_feishu.plugins.router
+    class: FeishuRouterPlugin
+    options:
+      template: "@kohaku-feishu-bot/templates/feishu-chat"
+      conversations: all
+      # router 在消息到达之后才建 AI：10 分钟内的算新消息（会唤醒并
+      # 得到回复），更早的算历史（只作上下文）。调窗口就改这里。
+      unseen_history: "recent:10"

@@ -1,0 +1,222 @@
+/* kohaku-feishu-bot settings page. Colours are the dashboard's own variables:
+   the theme ones, and its palette (with the same values as a fallback). */
+.fs-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  color: var(--color-text);
+  font-size: var(--kt-fs-body);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.fs-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+.fs-title {
+  margin: 0;
+  font-size: var(--kt-fs-emphasis);
+  font-weight: 600;
+}
+summary.fs-title {
+  cursor: pointer;
+}
+.fs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+/* a name from Feishu may be one long word */
+.fs-row > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fs-text {
+  margin: 0;
+}
+/* small explanations: the theme's muted colour alone is too faint in the
+   dark theme (4.1:1), so mix the text colour. No earlier fallback line: a
+   declaration with var() wins the cascade even where color-mix is unknown,
+   and the text then just inherits its parent's colour */
+.fs-muted {
+  margin: 0;
+  color: color-mix(in srgb, var(--color-text) 72%, var(--color-surface));
+  font-size: var(--kt-fs-caption);
+}
+.fs-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.fs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-width: 24rem;
+}
+.fs-check {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.fs-input {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.3rem 0.5rem;
+  color: var(--color-text);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font: inherit;
+}
+/* the remark box: room for its 40 characters, still shrinks in a narrow pane */
+.fs-item .fs-input {
+  flex: 1 1 12rem;
+  max-width: min(24rem, 100%);
+}
+/* the list a model box drops down does not take the box's colours by itself */
+.fs-select option,
+.fs-select optgroup {
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+html.dark .fs-select {
+  color-scheme: dark;
+}
+.fs-btn {
+  padding: 0.3rem 0.8rem;
+  color: var(--color-text);
+  background: var(--color-surface-alt);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+.fs-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.fs-primary {
+  color: #fff;
+  background: var(--kt-color-iolite, #5a4fcf);
+  border-color: var(--kt-color-iolite, #5a4fcf);
+}
+.fs-danger {
+  color: var(--kt-color-coral-shadow, #8b3a3a);
+  border-color: var(--kt-color-coral, #d46b6b);
+}
+.fs-danger-zone {
+  border-color: var(--kt-color-coral, #d46b6b);
+}
+.fs-alert {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid;
+  border-radius: 8px;
+}
+.fs-alert-warn {
+  border-color: var(--kt-color-amber, #d4920a);
+  background: rgba(212, 146, 10, 0.15);
+}
+.fs-alert-bad {
+  border-color: var(--kt-color-coral, #d46b6b);
+  background: rgba(212, 107, 107, 0.15);
+}
+.fs-state.fs-ok {
+  color: var(--kt-color-aquamarine-shadow, #1b6b5a);
+}
+.fs-state.fs-bad {
+  color: var(--kt-color-coral-shadow, #8b3a3a);
+}
+/* the darker shades are for light backgrounds only */
+html.dark .fs-danger,
+html.dark .fs-state.fs-bad {
+  color: var(--kt-color-coral, #d46b6b);
+}
+html.dark .fs-state.fs-ok {
+  color: var(--kt-color-aquamarine, #4c9989);
+}
+.fs-tag {
+  padding: 0 0.4em;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  font-size: var(--kt-fs-caption);
+}
+.fs-item {
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--color-border);
+}
+.fs-item > .fs-row + .fs-row {
+  margin-top: 0.35rem;
+}
+.fs-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  background: var(--color-surface-alt);
+  border: 1px solid var(--kt-color-coral, #d46b6b);
+  border-radius: 8px;
+}
+/* 接通步骤: a title line per step, its body folded under it. The line stays a
+   list item, so it keeps the triangle that says it opens. */
+.fs-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.fs-step-head {
+  cursor: pointer;
+}
+.fs-step-head > * + * {
+  margin-left: 0.4rem;
+}
+.fs-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+  padding-left: 1.25rem;
+}
+.fs-step-body ul {
+  margin: 0;
+  padding-left: 1.25rem;
+  list-style: disc;
+}
+/* its triangle is mark enough */
+.fs-step-body .fs-folded {
+  list-style: none;
+}
+/* the browser's own link blue is lost on a dark background */
+.fs-step-body a {
+  color: inherit;
+  text-decoration: underline;
+}
+.fs-copy {
+  padding: 0 0.5rem;
+  font-size: var(--kt-fs-caption);
+}
+/* shown when the browser will not copy: one click selects all of it */
+.fs-scopes {
+  margin: 0.35rem 0;
+  overflow-x: auto;
+  font-size: var(--kt-fs-caption);
+  user-select: all;
+}
+.fs-about {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  color: color-mix(in srgb, var(--color-text) 72%, var(--color-surface));
+  font-size: var(--kt-fs-caption);
+}
+.fs-about a {
+  color: inherit;
+  text-decoration: underline;
+}
