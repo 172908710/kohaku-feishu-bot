@@ -12,7 +12,7 @@
 # 是 feishu_guard。
 
 name: feishu-router
-version: "0.3.1"
+version: "0.3.2"
 
 controller:
   llm: "${KT_LLM_PROFILE:}"

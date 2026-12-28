@@ -367,7 +367,7 @@ class TestOwnerContract:
         assert state["store_unmentioned"] is False
         assert state["warnings"] == [] and state["settings_error"] == ""
         assert state["about"]["package"] == "kohaku-feishu-bot"
-        assert state["about"]["version"] == "0.3.1"
+        assert state["about"]["version"] == "0.3.2"
         assert "基于 KohakuTerrarium" in state["about"]["text"]
         assert state["about"]["url"] == "https://github.com/Kohaku-Lab/KohakuTerrarium"
         json.dumps(state)  # goes over a WebSocket

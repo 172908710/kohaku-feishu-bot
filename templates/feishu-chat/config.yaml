@@ -7,7 +7,7 @@
 # 停止再启动后把 feishu_feed 装回去的也是 feishu_guard。tool_format 要保持 native。
 
 name: feishu-chat
-version: "0.3.1"
+version: "0.3.2"
 
 controller:
   llm: "${KT_LLM_PROFILE:}"

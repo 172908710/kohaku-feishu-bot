@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from kohakuterrarium.builtins.kt_ui.spec import validate_spec
 from kohakuterrarium.llm.codex.image.client import IMAGE_MODEL, CodexImageClient
 from kohakuterrarium.modules.tool.base import ExecutionMode
 from PIL import Image
@@ -182,6 +183,19 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
+class Page:
+    """KT's page as a tool reaches it: the cards that were put into the chat."""
+
+    def __init__(self):
+        self.cards: list[tuple[str, dict, dict]] = []
+        self.broken = False
+
+    async def open(self, renderer, spec, **options):
+        if self.broken:
+            raise RuntimeError("no page")
+        self.cards.append((renderer, spec, options))
+
+
 class Turn:
     """A tool in one AI's turn: the messages it was shown so far."""
 
@@ -196,7 +210,8 @@ class Turn:
         agent = SimpleNamespace(
             llm=SimpleNamespace(image_endpoint=endpoint), session_store=self.session
         )
-        self.context = SimpleNamespace(agent=agent)
+        self.page = Page()
+        self.context = SimpleNamespace(agent=agent, widgets=self.page)
         monkeypatch.setattr(drawing, "feeds_of", lambda agent_: [feed_of(self.chat)])
 
     async def draw(self, **args):
@@ -255,6 +270,56 @@ async def test_a_picture_is_saved_where_feishu_send_looks(tmp_path, monkeypatch,
     assert body["prompt"] == "一只橘猫" and "images" not in body
     assert body["model"] == IMAGE_MODEL
     assert KEY not in str(result.output) + str(result.metadata)
+
+
+async def test_the_picture_is_a_card_on_kt_s_page(tmp_path, monkeypatch, server):
+    """For whoever opens the chat there, now or later; what the model is told stays text."""
+    turn = Turn(tmp_path, monkeypatch)
+    result = await turn.draw()
+    assert isinstance(result.output, str) and "artifacts" not in result.output
+    (saved,) = turn.session.artifacts_dir.rglob("*.*")
+    where = saved.relative_to(turn.session.artifacts_dir).as_posix()
+    ((renderer, spec, options),) = turn.page.cards
+    assert renderer == "kt.ui"
+    assert spec["root"]["src"] == f"/api/sessions/s1/artifacts/{where}"
+    assert validate_spec(spec)
+    # kept when nobody has the page open; nothing on it can write to the AI
+    assert options["unseen"] is True and options["interactive"] is False
+
+
+async def test_a_call_that_draws_nothing_puts_no_card(tmp_path, monkeypatch, server):
+    turn = Turn(tmp_path, monkeypatch)
+    server.answers = [b"<html>login</html>"]
+    assert (await turn.draw()).error
+    assert not turn.page.cards
+
+
+async def test_a_stop_while_the_card_is_put_does_not_claim_the_picture_is_gone(
+    tmp_path, monkeypatch, server
+):
+    """It is kept by then, so 「停」 must not say that a drawing was given up."""
+    turn = Turn(tmp_path, monkeypatch)
+    answers = []
+
+    async def stopped_meanwhile(renderer, spec, **options):
+        answers.append(drawing.stop_drawing(turn.context.agent))
+
+    turn.page.open = stopped_meanwhile
+    assert not (await turn.draw()).error
+    assert answers == [None]
+    assert generated_picture(turn.session, "latest")
+
+
+async def test_a_picture_that_cannot_be_shown_there_is_still_made(tmp_path, monkeypatch, server):
+    turn = Turn(tmp_path, monkeypatch)
+    turn.page.broken = True
+    server.answers = [picture()]
+    result = await turn.draw()
+    assert not result.error and "latest" in result.output
+    assert generated_picture(turn.session, "latest") == picture()
+    turn.context.widgets = None  # an AI without a page
+    turn.chat.add(2)
+    assert not (await turn.draw()).error
 
 
 async def test_every_picture_is_a_new_file(tmp_path, monkeypatch, server):

@@ -28,7 +28,7 @@ const APP = "cli_a1b2c3d4e5f60718"
 const OTHER_APP = "cli_0f9e8d7c6b5a4321"
 const ABOUT = {
   package: "kohaku-feishu-bot",
-  version: "0.3.1",
+  version: "0.3.2",
   text: "基于 KohakuTerrarium",
   url: "https://github.com/Kohaku-Lab/KohakuTerrarium",
 }
@@ -718,7 +718,7 @@ describe("the whole page", () => {
   test("names the project it is built on, with a safe new-window link", () => {
     const { page } = open()
     const about = at(page, "about")
-    for (const words of ["kohaku-feishu-bot", "版本 0.3.1", "基于 KohakuTerrarium"]) {
+    for (const words of ["kohaku-feishu-bot", "版本 0.3.2", "基于 KohakuTerrarium"]) {
       expect(about.text()).toContain(words)
     }
     const link = about.find("a")

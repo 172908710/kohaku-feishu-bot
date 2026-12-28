@@ -21,6 +21,7 @@ import kohakuterrarium.bootstrap.llm as bootstrap_llm_mod
 import pytest
 import yaml
 from kohakuterrarium.llm.base import NativeToolCall
+from kohakuterrarium.modules.output.widgets.service import WidgetMessage
 from kohakuterrarium.studio.node.creature.asking import choose_for_one
 from kohakuterrarium.testing.llm import ScriptedLLM
 from PIL import Image
@@ -148,6 +149,28 @@ async def _until(predicate, what: str, timeout: float = 45.0) -> None:
     raise AssertionError(f"{what} not reached in {timeout}s")
 
 
+def cards(store) -> list[dict]:
+    """What the session keeps of the cards that KT's page shows in the chat."""
+    return [
+        event
+        for agent in store.load_meta()["agents"]
+        for event in store.get_events(agent)
+        if event.get("type") == "widget"
+    ]
+
+
+def drawn_for_the_page(store) -> list[str]:
+    """The addresses of the pictures on those cards."""
+    return [card["spec"]["root"]["src"] for card in cards(store)]
+
+
+def assert_the_model_got_no_drawn_picture(model) -> None:
+    said = [m for call in model.given for m in call if m.get("name") == "feishu_draw"]
+    assert said and all(isinstance(m["content"], str) for m in said), said
+    for word in ("generated_images", "/artifacts/", "kt.ui"):
+        assert word not in model.everything()
+
+
 def sent_pictures(world: World) -> list[bytes]:
     return list(world.http.state.image_uploads)
 
@@ -226,9 +249,13 @@ async def test_a_picture_from_words_and_a_change_after_a_restart(
     model.endpoint = (url, KEY)
     model.turns = {"msg-one": [("feishu_draw", {"prompt": "a cat"}), SEND]}
     first = world.engine()
-    await world.add(first, world.own_config())
+    creature = await world.add(first, world.own_config())
     await world.say("msg-one")
     await _until(lambda: sent_pictures(world) == pictures[:1], "picture sent")
+    store = first.get_creature(creature).agent.session_store
+    (shown,) = drawn_for_the_page(store)  # nobody has the page open
+    relative = shown.partition("/artifacts/")[2]
+    assert (store.artifacts_dir / relative).read_bytes() == pictures[0]
     assert "feishu_draw" in model.offered
     ((path, body, auth),) = asked
     assert path == "/v1/images/generations" and body["prompt"] == "a cat"
@@ -245,6 +272,7 @@ async def test_a_picture_from_words_and_a_change_after_a_restart(
         ),
         "the send's result given to the model",
     )
+    assert_the_model_got_no_drawn_picture(model)
     await world.shutdown(first)
 
     model.turns = {
@@ -258,11 +286,20 @@ async def test_a_picture_from_words_and_a_change_after_a_restart(
     connections = world.ws.connections
     await second.adopt_session(str(saved))
     await world.until(lambda: world.ws.connections > connections, "reconnected")
+    (restored,) = second.list_creatures()
+    (card,) = cards(restored.agent.session_store)
+    assert card["spec"]["root"]["src"] == shown
+    widgets = restored.agent.output_router.widgets
+    assert not widgets.find(card["widget_id"]).closed
+    # with the card, the page can neither wake the AI nor write to it
+    message = WidgetMessage(card["widget_id"], "click", {"text": "hello"})
+    assert widgets.submit_message(message) == "unknown"
     await world.say("msg-two")
     await _until(lambda: sent_pictures(world) == pictures[:2], "changed picture sent")
     path, body, _ = asked[1]
     assert path == "/v1/images/edits"
     assert body["images"] == [{"image_url": _data_url(pictures[0])}]
+    assert_the_model_got_no_drawn_picture(model)  # nor from the resumed conversation
 
 
 async def test_a_colleague_s_picture_is_changed_and_only_the_new_one_sent(

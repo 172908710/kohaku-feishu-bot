@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from kohakuterrarium.core.tools.output import artifact_served_url
 from kohakuterrarium.llm.codex.image.client import CodexImageClient
 from kohakuterrarium.modules.tool.base import (
     BaseTool,
@@ -66,6 +67,7 @@ class _Underway:
 
     request: asyncio.Task | None = None  # set once the request goes out
     stopped: bool = False
+    saved: str = ""  # where the finished picture is, inside the session's files
 
 
 _UNDERWAY: dict[int, _Underway] = {}  # by id of the agent, only while drawing
@@ -195,7 +197,7 @@ def _session_key(store: Any) -> str:
     return "|".join([folder, *identity])
 
 
-def _save(store: Any, data: bytes, extension: str) -> None:
+def _save(store: Any, data: bytes, extension: str) -> str:
     """A new file where KT keeps generated pictures, and remember it.
 
     Either both happen or no file is left: ``feishu_send`` sends what is there.
@@ -212,6 +214,29 @@ def _save(store: Any, data: bytes, extension: str) -> None:
     except BaseException:
         (Path(store.artifacts_dir) / relative).unlink(missing_ok=True)
         raise
+    return relative
+
+
+async def _show(context: ToolContext | None, store: Any, relative: str) -> None:
+    """Put the picture into the chat on KT's page, for whoever reads it there.
+
+    A card, not a part of the tool's result: a result goes to the model, and with
+    it would go an address of this computer. The picture is made and paid for, so
+    a card that fails is only logged.
+    """
+    widgets = getattr(context, "widgets", None)
+    if widgets is None:
+        return
+    try:
+        url = artifact_served_url(store, relative, Path(store.artifacts_dir) / relative)
+        await widgets.open(
+            "kt.ui",
+            {"root": {"type": "image", "src": url, "alt": "机器人画的图", "width": 480}},
+            interactive=False,  # nothing on it can write to the AI
+            unseen=True,  # nobody needs to have the page open
+        )
+    except Exception as exc:
+        logger.warning("feishu_draw: not shown on the page: %s", type(exc).__name__)
 
 
 def _last_picture(store: Any) -> bytes:
@@ -660,10 +685,14 @@ class FeishuDrawTool(BaseTool):
                 references = [(url, [data, sent])]
             if drawing.stopped:
                 raise DrawingRefused("对方叫停了，还没有发给画图服务。")
-            return await self._ask(client, asked, drawing, store, prompt, references)
+            result = await self._ask(client, asked, drawing, store, prompt, references)
         finally:
             _DRAWING.difference_update(people)
             _UNDERWAY.pop(id(agent), None)
+        # only now: a 「停」 from here on finds no drawing it could say it gave up
+        if drawing.saved:
+            await _show(context, store, drawing.saved)
+        return result
 
     async def _ask(
         self,
@@ -709,7 +738,7 @@ class FeishuDrawTool(BaseTool):
             may_be_charged()
             return ToolResult(error=_STOPPED_AFTER)
         try:
-            _save(store, picture, extension)
+            drawing.saved = _save(store, picture, extension)
         except (OSError, ValueError):
             may_be_charged()
             return await self._failed(

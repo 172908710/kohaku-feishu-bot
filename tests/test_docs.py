@@ -265,7 +265,9 @@ def test_the_log_lines_the_readme_quotes_are_the_ones_written(line, module):
 @pytest.mark.parametrize("path", [README, SETUP_GUIDE, ADMIN_NOTE], ids=lambda p: p.name)
 def test_user_documents_carry_no_local_paths(path):
     # a drive letter, a UNC share or a unix home directory
-    local = re.findall(r"\b[A-Za-z]:[\\/]|\\\\[\w-]+\\|/(?:home|Users)/\w", read(path))
+    # (Feishu's own pages have /home/ in their addresses, so those go first)
+    text = re.sub(r"https://open\.feishu\.cn/[A-Za-z0-9/._-]+", "", read(path))
+    local = re.findall(r"\b[A-Za-z]:[\\/]|\\\\[\w-]+\\|/(?:home|Users)/\w", text)
     assert not local
 
 
@@ -538,3 +540,25 @@ def test_the_guide_names_the_groups_of_models_as_the_page_does():
 
 def test_the_admin_note_says_who_is_asked_for_the_list_of_models():
     assert "models.dev" in read(ADMIN_NOTE)
+
+
+# ── finding the bot, and people from outside the company ───────
+
+
+def question(title: str) -> str:
+    (found,) = [p for p in read(SETUP_GUIDE).split("\n**Q") if title in p.split("\n")[0]]
+    return found
+
+
+def test_the_guide_helps_a_colleague_who_cannot_find_the_bot():
+    text = question("同事搜不到机器人")
+    for words in ("「联系人」", "可用范围", "只保存不生效", "已上线", "禁用成员", "缓存", "Q12"):
+        assert words in text, words
+
+
+def test_the_guide_tells_how_outsiders_get_in_and_that_it_is_untried():
+    text = question("公司外的人")
+    for words in ("对外共享", "允许外部用户与机器人单聊", "需审核", "分享", "没有试过", "短代号"):
+        assert words in text, words
+    for path in (README, SETUP_GUIDE):
+        assert "只有你们公司内部能用" not in read(path) and "只在本公司用" not in read(path)
