@@ -17,7 +17,7 @@ import pytest
 from kohakuterrarium.builtins.kt_ui.spec import validate_spec
 from kohakuterrarium.llm.codex.image.client import IMAGE_MODEL, CodexImageClient
 from kohakuterrarium.modules.tool.base import ExecutionMode
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from kohaku_feishu import drawing
 from kohaku_feishu.drawing import Askers, DrawingSettings, FeishuDrawTool
@@ -554,6 +554,25 @@ async def test_a_huge_picture_is_not_decoded(tmp_path, monkeypatch, server):
     turn.chat.add(1, images=[out.getvalue()])
     turn.askers.seen = {1}
     assert (await turn.draw(based_on="sent")).error and not server.requests
+
+
+@pytest.mark.parametrize("fmt", ["BMP", "TIFF", "PPM", "EPS"])
+def test_a_picture_in_any_other_format_is_not_opened_at_all(fmt):
+    # PIL reads dozens of formats, EPS with a program of its own (Ghostscript)
+    with pytest.raises(UnidentifiedImageError):
+        drawing._format_of(picture(fmt=fmt))
+
+
+def test_both_places_that_open_a_picture_name_the_four_formats(monkeypatch):
+    named, real = [], Image.open
+
+    def opened(fp, mode="r", formats=None):
+        named.append(formats)
+        return real(fp, mode, formats)
+
+    monkeypatch.setattr(Image, "open", opened)
+    drawing._as_reference(picture())
+    assert named == [("PNG", "JPEG", "WEBP", "GIF")] * 2
 
 
 async def test_a_cut_off_picture_from_the_service_is_not_one(tmp_path, monkeypatch, server):

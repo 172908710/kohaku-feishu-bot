@@ -57,6 +57,9 @@ DOWNLOAD_TIMEOUT_S = 30.0
 _BASES = ("nothing", "sent", "last_drawn")
 _MESSAGE = re.compile(r"m(\d{1,12})(?:\.(\d{1,3}))?")
 _FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp", "GIF": "gif"}
+# the only decoders of PIL that get to see a picture from a chat or from the service:
+# left to itself it tries every format it knows, some with programs of their own
+_OPENED = ("PNG", "JPEG", "WEBP", "GIF")
 # people with a drawing on its way, across every AI in this process
 _DRAWING: set[str] = set()
 
@@ -274,7 +277,7 @@ def _format_of(data: bytes) -> str:
     """The format the content shows, if it is a picture Feishu takes."""
     if not data or len(data) > MAX_IMAGE_BYTES:
         raise ValueError("size")
-    with Image.open(io.BytesIO(data)) as image:  # reads the header only
+    with Image.open(io.BytesIO(data), formats=_OPENED) as image:  # reads the header only
         if image.width * image.height > MAX_PIXELS:
             raise ValueError("pixels")
         found = image.format
@@ -285,7 +288,7 @@ def _format_of(data: bytes) -> str:
 def _as_reference(data: bytes) -> tuple[str, bytes]:
     """``(data URL, the bytes in it)``: upright, no larger than KT sends one."""
     extension = _format_of(data)
-    with Image.open(io.BytesIO(data)) as image:
+    with Image.open(io.BytesIO(data), formats=_OPENED) as image:
         turned = image.getexif().get(0x0112, 1) != 1
         if turned or max(image.size) > MAX_REFERENCE_SIDE or extension == "gif":
             upright = ImageOps.exif_transpose(image)

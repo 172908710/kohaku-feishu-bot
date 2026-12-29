@@ -237,7 +237,7 @@ class TestHelp:
             assert word in help_text
         assert "usage:" not in help_text and "options:" not in help_text
         _, version = run("--version")
-        assert "0.3.2" in version
+        assert "0.3.3" in version
 
     def test_no_command(self, run):
         code, text = run()
