@@ -7,7 +7,7 @@
 # 停止再启动后把 feishu_feed 装回去的也是 feishu_guard。tool_format 要保持 native。
 
 name: feishu-chat
-version: "0.3.3"
+version: "0.3.4"
 
 controller:
   llm: "${KT_LLM_PROFILE:}"
@@ -50,7 +50,8 @@ tools:
 
 plugins:
   # 飞书里的人可以引导这个 AI，而它跑在装机器人的电脑上。这个插件让它只能用
-  # feishu_send、feishu_history，
+  # feishu_send、feishu_history（画图开着时加 feishu_draw；「飞书文档」开着时，
+  # 私聊里再加 feishu_docs_find、feishu_docs_read、feishu_docs_change，都由它自己带上），
   # 界面和配置都关不掉、放不开（要拆只能在这台电脑上改程序文件或卸载插件）；
   # 停止再启动后把 feishu_feed 装回去的也是它。
   - name: feishu_guard

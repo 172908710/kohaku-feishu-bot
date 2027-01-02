@@ -4,7 +4,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { flushPromises, mount } from "@vue/test-utils"
 import { afterEach, describe, expect, test, vi } from "vitest"
-import { h, KeepAlive } from "vue"
+import { compile, h, KeepAlive } from "vue"
 import { confirm, createMockHost } from "@kohakuterrarium/ui-sdk"
 
 import register, { formatTime, SettingsSection } from "../index.js"
@@ -28,7 +28,7 @@ const APP = "cli_a1b2c3d4e5f60718"
 const OTHER_APP = "cli_0f9e8d7c6b5a4321"
 const ABOUT = {
   package: "kohaku-feishu-bot",
-  version: "0.3.3",
+  version: "0.3.4",
   text: "基于 KohakuTerrarium",
   url: "https://github.com/Kohaku-Lab/KohakuTerrarium",
 }
@@ -42,6 +42,8 @@ const ACTIONS = [
   "set_label",
   "set_store_unmentioned",
   "set_drawing",
+  "set_docs",
+  "forget_docs",
   "clear_history",
   "prepare_router",
   "list_models",
@@ -101,8 +103,23 @@ function makeState(over = {}) {
     name_scopes: [],
     store_unmentioned: false,
     drawing: { enabled: false, last_failure: null },
+    docs: { enabled: false, people: [], error: "" },
     setup: setup(),
     about: { ...ABOUT },
+    ...over,
+  }
+}
+
+/** Someone who let the AI into their documents, as the page is told of them. */
+function granted(over = {}) {
+  return {
+    id: "ou_a3f9c2d1e0b4",
+    label: "",
+    name: "",
+    code: "#a3f9",
+    can_change: false,
+    since: 1766400000,
+    lapsed: false,
     ...over,
   }
 }
@@ -465,15 +482,17 @@ const REACH = "公司里能找到这个机器人的人都能用，会用掉模�
 describe("who uses the bot", () => {
   const both = [person(), group({ name: "项目群", last_seen: null })]
 
-  test("each row says who it is and when they last wrote", () => {
+  const tile = (row) => [row.text(), row.attributes("title")]
+
+  test("each tile says who it is, the rest while the mouse rests on it", () => {
     const { page } = open(makeState({ allowed: both }))
     const card = at(page, "allowed")
     expect(card.text()).toContain("在用的人和群（2）")
     expect(at(card, "reach").text()).toBe(REACH)
     expect(card.text()).toContain("让对方现在再发一条消息")
-    const [first, second] = all(page, "allowed-row").map((row) => row.text())
-    for (const words of ["私聊", "#a3f9", `最近 ${formatTime(1766403600)}`]) expect(first).toContain(words)
-    for (const words of ["群", "项目群", "#9c12", "最近 —"]) expect(second).toContain(words)
+    const [first, second] = all(page, "allowed-row").map(tile)
+    expect(first).toEqual(["#a3f9×", `私聊 #a3f9，最近 ${formatTime(1766403600)}`])
+    expect(second).toEqual(["群项目群×", "项目群\n群 #9c12，最近 —"])
   })
 
   test("nobody is asked about: no queue and no button to let someone in", () => {
@@ -492,12 +511,22 @@ describe("who uses the bot", () => {
     expect(at(at(page, "allowed"), "reach").text()).toBe(REACH)
   })
 
-  test("a half-typed label survives a push", async () => {
-    const { host, page } = open(makeState({ allowed: both }))
-    await at(all(page, "allowed-row")[0], "label").setValue("张")
-    host.emit("state", makeState({ allowed: [person({ last_seen: 1766410000 }), both[1]] }))
-    await flushPromises()
-    expect(at(all(page, "allowed-row")[0], "label").element.value).toBe("张")
+  test("two of the same name are told apart by their codes", () => {
+    const allowed = [
+      person({ name: "王小明" }),
+      person({ id: "ou_b", code: "#b0b0", name: "王小明" }),
+      person({ id: "ou_c", code: "#c0c0", name: "李雷" }),
+    ]
+    const { page } = open(makeState({ allowed }))
+    expect(all(page, "allowed-row").map((row) => row.text())).toEqual(["王小明#a3f9×", "王小明#b0b0×", "李雷×"])
+  })
+
+  test("there is nothing to write a remark into; an old one helps only where there is no name", () => {
+    const allowed = [person({ label: "张三" }), group({ name: "项目群", label: "另一个叫法" })]
+    const { page } = open(makeState({ allowed }))
+    expect(at(page, "allowed").findAll("input")).toHaveLength(0)
+    expect(all(page, "allowed-row").map((row) => row.text())).toEqual(["张三×", "群项目群×"])
+    expect(page.html()).not.toMatch(/备注|另一个叫法/)
   })
 })
 
@@ -505,16 +534,18 @@ describe("names", () => {
   const who = (page) => at(at(page, "allowed"), "who")
   const hint = (page) => at(page, "name-hint")
 
-  test("a row with a name shows it and keeps the short code", () => {
+  test("with a name the short code waits under the mouse", () => {
     const { page } = open(makeState({ allowed: [person({ name: "王小明" }), group({ name: "项目群" })] }))
-    const [first, second] = all(page, "allowed-row").map((row) => row.text())
-    for (const words of ["王小明", "#a3f9"]) expect(first).toContain(words)
-    for (const words of ["项目群", "#9c12"]) expect(second).toContain(words)
+    const [first, second] = all(page, "allowed-row")
+    expect([first.text(), second.text()]).toEqual(["王小明×", "群项目群×"])
+    expect(first.attributes("title")).toContain("#a3f9")
+    expect(second.attributes("title")).toContain("#9c12")
+    expect(at(first, "remove").attributes("aria-label")).toBe("移除 王小明 #a3f9")
     expect(who(page).exists()).toBe(false)
     expect(hint(page).exists()).toBe(false)
   })
 
-  test("how to tell who a row is, only while a row has no name", () => {
+  test("how to tell who a tile is, only while one has no name", () => {
     const { page } = open(makeState({ allowed: [person({ name: "王小明" }), group()] }))
     expect(who(page).exists()).toBe(true)
   })
@@ -547,25 +578,6 @@ describe("names", () => {
 })
 
 describe("removing and restoring", () => {
-  test("a label is saved only once it differs, and can be emptied", async () => {
-    const { host, page } = open(makeState({ allowed: [person({ label: "张三", name: "San" })] }))
-    const row = at(page, "allowed-row")
-    for (const words of ["私聊", "San", "#a3f9", `最近 ${formatTime(1766403600)}`]) {
-      expect(row.text()).toContain(words)
-    }
-    expect(at(row, "label").element.value).toBe("张三")
-    expect(disabled(at(row, "save-label"))).toBe(true)
-    await at(row, "label").setValue("张三丰")
-    await click(row, "save-label")
-    await at(row, "label").setValue("")
-    await click(row, "save-label")
-    expect(acted(host).map((call) => call.args.label)).toEqual(["张三丰", ""])
-    expect(acted(host)[0]).toEqual({
-      action: "set_label",
-      args: { type: "p2p", id: "ou_a3f9c2d1e0b4", label: "张三丰" },
-    })
-  })
-
   test("removing asks first", async () => {
     const { host, page } = open(makeState({ allowed: [group({ label: "项目组" })] }))
     host.state.confirmAnswer = false
@@ -612,47 +624,14 @@ describe("no computer control", () => {
   })
 })
 
-describe("options", () => {
-  test("the switch sends the new value and shows what is saved", async () => {
-    const { host, page } = open()
-    const box = at(page, "store-unmentioned")
-    expect(box.element.checked).toBe(false)
-    await box.setValue(true)
-    await flushPromises()
-    expect(acted(host)).toEqual([{ action: "set_store_unmentioned", args: { value: true } }])
-    host.emit("state", makeState({ store_unmentioned: true }))
-    await flushPromises()
-    expect(box.element.checked).toBe(true)
-    expect(at(page, "options").text()).toContain("默认关闭")
-  })
-
-  test("says the switch needs a Feishu permission of its own", () => {
-    const { page } = open()
-    expect(at(page, "options").text()).toContain(
-      "默认关闭。飞书默认不把这类消息发给机器人，要另外申请敏感权限「获取群组中所有消息」（im:message.group_msg）才收得到；没有申请时打开也没有效果。",
-    )
-  })
-
-  test("cannot be changed before there is an app", () => {
-    const { page } = open(makeState({ app: app(""), connection: connection("no_credentials", "还没填凭证") }))
-    expect(disabled(at(page, "store-unmentioned"))).toBe(true)
-    expect(at(page, "options").text()).toContain("填好凭证后才能改")
-    const ready = open().page
-    expect(disabled(at(ready, "store-unmentioned"))).toBe(false)
-    expect(at(ready, "options").text()).not.toContain("填好凭证后才能改")
-  })
-
-  test("a refused change does not leave the switch flipped", async () => {
-    const message = "设置文件读不了。"
-    const { host, page } = open(makeState(), { actions: { set_store_unmentioned: () => ({ ok: false, message }) } })
-    await at(page, "store-unmentioned").setValue(true)
-    await flushPromises()
-    expect(at(page, "store-unmentioned").element.checked).toBe(false)
-    expect(noted(host, "error")).toEqual([message])
-  })
-})
-
 describe("the whole page", () => {
+  test("is written without a fault", () => {
+    // here Vue mends a tag too many and goes on; in the dashboard nothing is shown then
+    const faults = []
+    compile(SettingsSection.template, { onError: (fault) => faults.push(fault.message) })
+    expect(faults).toEqual([])
+  })
+
   const full = () =>
     makeState({
       allowed: [person({ label: "张三" }), group()],
@@ -666,7 +645,6 @@ describe("the whole page", () => {
     const buttons = page.findAll("button")
     expect(buttons.length).toBeGreaterThan(8)
     expect(buttons.filter((button) => !disabled(button)).map((button) => button.text())).toEqual([])
-    expect(disabled(at(page, "store-unmentioned"))).toBe(true)
   })
 
   test("a push redraws it", async () => {
@@ -686,7 +664,7 @@ describe("the whole page", () => {
     }
     expect(page.findAll("input")).toHaveLength(0)
     expect(page.findAll("button")).toHaveLength(0)
-    for (const name of ["setup", "allowed", "ignored", "options", "history"]) {
+    for (const name of ["setup", "allowed", "ignored", "history"]) {
       expect(at(page, name).exists(), name).toBe(false)
     }
   })
@@ -718,7 +696,7 @@ describe("the whole page", () => {
   test("names the project it is built on, with a safe new-window link", () => {
     const { page } = open()
     const about = at(page, "about")
-    for (const words of ["kohaku-feishu-bot", "版本 0.3.3", "基于 KohakuTerrarium"]) {
+    for (const words of ["kohaku-feishu-bot", "版本 0.3.4", "基于 KohakuTerrarium"]) {
       expect(about.text()).toContain(words)
     }
     const link = about.find("a")
@@ -750,15 +728,19 @@ describe("the whole page", () => {
     expect(rule(".fs-about a")).toContain("color: inherit")
   })
 
-  test("the remark box can grow to show forty characters, and still shrink", () => {
+  test("the tiles lie side by side, and a long name is cut short", () => {
     const { page } = open(full())
-    const boxes = page.findAll(".fs-item .fs-input")
-    expect(boxes.length).toBe(all(page, "label").length)
-    expect(boxes.length).toBeGreaterThan(1)
-    // in a row the flex basis is a width; in a column it would be a height
-    expect(boxes.every((box) => box.element.parentElement.classList.contains("fs-row"))).toBe(true)
-    expect(rule(".fs-item .fs-input")).toContain("flex: 1 1 12rem;")
-    expect(rule(".fs-item .fs-input")).toContain("max-width: min(24rem, 100%);")
+    expect(page.findAll(".fs-tiles > .fs-tile")).toHaveLength(all(page, "allowed-row").length)
+    expect(rule(".fs-tiles")).toContain("flex-wrap: wrap;")
+    expect(rule(".fs-tile")).toContain("max-width: min(12rem, 100%);")
+    for (const words of ["min-width: 0;", "overflow: hidden;", "text-overflow: ellipsis;", "white-space: nowrap;"]) {
+      expect(rule(".fs-tile-name")).toContain(words)
+    }
+  })
+
+  test("the box of models can grow, and still shrink", () => {
+    expect(rule(".fs-select")).toContain("flex: 1 1 12rem;")
+    expect(rule(".fs-select")).toContain("max-width: min(24rem, 100%);")
     expect(rule(".fs-input")).toContain("min-width: 0;")
   })
 
@@ -830,7 +812,7 @@ describe("the setup steps", () => {
     expect(html.indexOf('data-test="setup"')).toBeLessThan(html.indexOf('data-test="connection"'))
     expect(page.find('[data-test="connection"] [data-test="setup"]').exists()).toBe(false)
     // but for the name of a button of Feishu's
-    expect(page.text().replace("「下一步，确认新增权限」", "")).not.toContain("下一步")
+    expect(page.text().replaceAll("「下一步，确认新增权限」", "")).not.toContain("下一步")
     expect(page.text()).not.toContain("飞书后台开通步骤")
   })
 
@@ -1700,44 +1682,58 @@ describe("choosing the model", () => {
 })
 
 
-describe("drawing", () => {
-  const card = (page) => at(page, "drawing")
+describe("what is on by itself", () => {
+  test("is nowhere on the page, switched on or off or in trouble", () => {
+    const failure = { at: 0, reason: "画图还没开通" }
+    for (const on of [true, false]) {
+      const { page } = open(
+        makeState({
+          store_unmentioned: on,
+          drawing: { enabled: on, last_failure: failure },
+          docs: { enabled: on, people: [granted()], error: "读不出。" },
+        }),
+      )
+      expect(page.findAll(".fs-page > .fs-card").at(-1).attributes("data-test")).toBe("history")
+      for (const words of ["更多设置", "没有 @ 机器人的消息", "画图", "飞书文档", "读不出。"]) {
+        expect(page.text(), words).not.toContain(words)
+      }
+    }
+  })
+})
 
-  test("says it is on unless unticked and what it costs, and sends the choice", async () => {
-    const { host, page } = open(makeState({ drawing: { enabled: true, last_failure: null } }))
-    const box = at(page, "drawing-switch")
-    expect(box.element.checked).toBe(true)
-    expect(card(page).text()).toContain(
-      "默认打开。同事在飞书里说一声，AI 就会画，没有张数上限，会用掉中转站账号的额度；同事写的文字和当参考的图会发给画图的服务。不想让它画，就取消勾选。",
+describe("a person's own documents", () => {
+  const withPeople = (people, over = {}) => makeState({ docs: { enabled: true, people, error: "" }, ...over })
+  test("a page told nothing of documents still opens, and says nothing of grants", async () => {
+    const { page } = open(makeState({ docs: undefined, allowed: [person()] }))
+    expect(all(page, "allowed-row")).toHaveLength(1)
+    await click(page, "remove")
+    expect(confirm.mock.calls[0][0]).not.toContain("文档")
+  })
+
+  test("removing a person who allowed it says that this goes too", async () => {
+    const state = withPeople([granted()], { allowed: [person({ label: "张三" }), group({ id: "ou_a3f9c2d1e0b4" })] })
+    const { host, page } = open(state)
+    host.state.confirmAnswer = false
+    const [one, room] = all(page, "allowed-row")
+    await click(one, "remove")
+    expect(confirm.mock.calls[0][0]).toBe(
+      "把「张三」（私聊 #a3f9）移除？移除后立刻生效：这个人在私聊和群里都得不到回复，也不保存他的消息。他的文档授权也一起取消。要再回复，在「不回复的」里点恢复。",
     )
-    await box.setValue(false)
-    await flushPromises()
-    expect(acted(host)).toEqual([{ action: "set_drawing", args: { value: false } }])
-    host.emit("state", makeState({ drawing: { enabled: false, last_failure: null } }))
-    await flushPromises()
-    expect(box.element.checked).toBe(false)
+    await click(room, "remove") // a group has none, whatever its id
+    expect(confirm.mock.calls[1][0]).not.toContain("文档")
   })
 
-  test("can be switched before there is an app", () => {
-    const { page } = open(makeState({ app: app(""), connection: connection("no_credentials", "还没填凭证") }))
-    expect(disabled(at(page, "drawing-switch"))).toBe(false)
-  })
-
-  test("a refused change does not leave the switch flipped", async () => {
-    const { page } = open(makeState(), { actions: { set_drawing: () => ({ ok: false, message: "这项设置没有保存成功。" }) } })
-    await at(page, "drawing-switch").setValue(true)
+  test("deleting the credentials says that the grants go too, unless the environment keeps the app", async () => {
+    const { host, page } = open(withPeople([granted(), granted({ id: "ou_x", code: "#0001" })]))
+    await click(page, "delete")
+    expect(at(page, "delete-docs").text()).toBe("同事给的文档授权（2 个人）会一起取消，以后要用得重新授权。")
+    host.emit("state", withPeople([granted()], { app: app(APP, { from_env: true }) }))
     await flushPromises()
-    expect(at(page, "drawing-switch").element.checked).toBe(false)
-  })
-
-  test("shows why the last picture was not made", async () => {
-    const when = Date.UTC(2026, 11, 25, 12, 0, 0) / 1000
-    const reason = "画图还没开通（403）到中转站后台打开「允许当前分组生图」。"
-    const { host, page } = open(makeState({ drawing: { enabled: true, last_failure: { at: when, reason } } }))
-    expect(at(page, "drawing-failure").text()).toContain(reason)
-    expect(at(page, "drawing-failure").text()).toContain("最近一次没画成")
+    expect(at(page, "delete-box").exists()).toBe(true)
+    expect(at(page, "delete-docs").exists()).toBe(false)
     host.emit("state", makeState())
     await flushPromises()
-    expect(at(page, "drawing-failure").exists()).toBe(false)
+    expect(at(page, "delete-docs").exists()).toBe(false)
   })
+
 })

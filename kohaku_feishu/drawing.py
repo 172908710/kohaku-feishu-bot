@@ -47,6 +47,8 @@ from .trigger import cleared_key, feeds_of
 logger = logging.getLogger(__name__)
 
 TOOL_NAME = "feishu_draw"
+# no more than KT's client takes for one edit (its MAX_EDIT_IMAGES): with more it
+# refuses before anything is sent
 MAX_REFERENCES = 5
 MAX_REFERENCE_SIDE = 2048
 MAX_PIXELS = 40_000_000  # decoded size a small file may not exceed

@@ -28,6 +28,7 @@ pytestmark = [pytest.mark.timeout(120)]
 
 PACKAGED = Path(__file__).resolve().parents[2] / "templates" / "feishu-chat"
 SECRET = "canary-9f3a, a file that is nobody's business in a chat"
+DOCS = ["feishu_docs_change", "feishu_docs_find", "feishu_docs_read"]
 
 
 class _Model(ScriptedLLM):
@@ -192,7 +193,7 @@ async def test_the_packaged_creature_offers_and_runs_no_sub_agent(
     _, model, reader, seen = await _ask_for_a_subagent(
         world, monkeypatch, tmp_path, tools=(), then="and?"
     )
-    assert model.offered[0] == ["feishu_draw", "feishu_history", "feishu_send"], seen
+    assert model.offered[0] == [*DOCS, "feishu_draw", "feishu_history", "feishu_send"], seen
     assert reader.asked == 0, seen
     assert "not available to a Feishu chat creature" in str(model.call_log[1]), seen
 
@@ -288,7 +289,7 @@ async def test_a_denied_feishu_tool_is_neither_offered_nor_spoken_of(
         f"\noffered to the model={model.offered[0]}"
         f"\nfeishu_history returned={results[-1][:300]!r}"
     )
-    assert model.offered[0] == ["feishu_draw", "feishu_send"], seen
+    assert model.offered[0] == [*DOCS, "feishu_draw", "feishu_send"], seen
     assert refused("feishu_history", results[-1]), seen
 
 

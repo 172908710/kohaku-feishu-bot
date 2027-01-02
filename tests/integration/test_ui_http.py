@@ -201,12 +201,12 @@ def test_reads_the_state_and_runs_an_action(saved_app):
         state = read_state(client)
         assert state["app"] == {"app_id": APP, "has_secret": True, "from_env": False}
         assert state["connection"]["state"] == "disconnected"
-        assert state["store_unmentioned"] is False
+        assert state["store_unmentioned"] is True
 
-        reply = call(client, "set_store_unmentioned", {"value": True})
+        reply = call(client, "set_store_unmentioned", {"value": False})
         assert reply.status_code == 200, reply.text
         assert reply.json()["result"]["ok"] is True, reply.text
-        assert read_state(client)["store_unmentioned"] is True
+        assert read_state(client)["store_unmentioned"] is False
 
         assert call(client, "set_store_unmentioned", {"value": "no"}).status_code == 400
         assert call(client, "no_such_action").status_code == 400
@@ -215,8 +215,8 @@ def test_reads_the_state_and_runs_an_action(saved_app):
 def test_a_change_is_pushed_to_the_open_page(saved_app):
     with serving() as client, client.websocket_connect(PUSHES) as socket:
         subscribe(socket)
-        assert call(client, "set_store_unmentioned", {"value": True}).status_code == 200
-        pushed = wait_push(socket, lambda state: state.get("store_unmentioned"))
+        assert call(client, "set_store_unmentioned", {"value": False}).status_code == 200
+        pushed = wait_push(socket, lambda state: state.get("store_unmentioned") is False)
     assert pushed["admin"] is True
 
 
@@ -231,13 +231,13 @@ def test_only_an_admin_sees_and_changes_the_settings(saved_app, accounts):
         assert seen["admin"] is False
         assert sorted(seen["connection"]) == ["state", "text"]
 
-        change = ("set_store_unmentioned", {"value": True})
+        change = ("set_store_unmentioned", {"value": False})
         refused = call(client, *change, headers=accounts["user"])
         assert refused.status_code == 403
         assert refused.json()["detail"]["message"] == "只有管理员可以操作"
-        assert read_state(client, headers=accounts["admin"])["store_unmentioned"] is False
-        assert call(client, *change, headers=accounts["admin"]).status_code == 200
         assert read_state(client, headers=accounts["admin"])["store_unmentioned"] is True
+        assert call(client, *change, headers=accounts["admin"]).status_code == 200
+        assert read_state(client, headers=accounts["admin"])["store_unmentioned"] is False
 
 
 def test_the_lists_are_pushed_to_the_admin_only(saved_app, accounts):
@@ -251,9 +251,9 @@ def test_the_lists_are_pushed_to_the_admin_only(saved_app, accounts):
             # the page backend learns who is watching when they read the state
             read_state(client, headers=accounts["admin"])
             read_state(client, headers=accounts["user"])
-            change = ("set_store_unmentioned", {"value": True})
+            change = ("set_store_unmentioned", {"value": False})
             assert call(client, *change, headers=accounts["admin"]).status_code == 200
-            full = wait_push(mine, lambda state: state.get("store_unmentioned"))
+            full = wait_push(mine, lambda state: state.get("store_unmentioned") is False)
             limited = wait_push(theirs, lambda state: True)
     assert full["admin"] is True and {"allowed", "ignored"} <= set(full)
     assert sorted(limited) == ["about", "admin", "connection"]

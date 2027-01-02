@@ -123,7 +123,10 @@ async def test_a_missing_guard_is_put_on_before_the_model_is_asked(
     await world.say("hello")
     await world.until(lambda: "answered" in world.sent(), "the answer")
 
-    assert model.offered[0] == ["feishu_draw", "feishu_history", "feishu_send"]
+    assert model.offered[0] == [
+        *("feishu_docs_change", "feishu_docs_find", "feishu_docs_read"),
+        *("feishu_draw", "feishu_history", "feishu_send"),
+    ]
     assert type(creature.agent.plugins.get_plugin("feishu_guard")) is FeishuGuardPlugin
     assert _hub().status["unguarded"] == []
 

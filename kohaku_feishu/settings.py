@@ -7,8 +7,8 @@ and they are not added again, until they are restored. A removed person is
 answered nowhere (:meth:`Settings.is_removed`); removing a group silences only
 that group. ``pending`` is what an
 earlier version queued for approval; an entry goes when its chat is admitted.
-``store_unmentioned`` controls whether un-@-mentioned group messages even
-reach the local history.
+``store_unmentioned`` (on unless the file says otherwise) controls whether
+un-@-mentioned group messages even reach the local history.
 
 Settings are split per app (``settings/<app_id>.json``) because open_ids are
 app-specific. All reads are fail-closed: a missing, corrupt or wrongly-typed
@@ -67,7 +67,7 @@ def _empty() -> dict:
         "pending": {},
         "ignored": [],
         "labels": {},
-        "store_unmentioned": False,
+        "store_unmentioned": True,
     }
 
 
@@ -378,7 +378,7 @@ class Settings:
         """Return whether un-@-mentioned group messages are stored locally.
 
         Fail-closed like :meth:`is_allowed`: an unreadable file reads as
-        ``False`` (the default) with ``last_error`` set for the UI.
+        ``False``, though the default is on, with ``last_error`` set for the UI.
         """
         try:
             return bool(self._read()["store_unmentioned"])

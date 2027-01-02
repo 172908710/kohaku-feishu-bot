@@ -110,9 +110,21 @@ class TestGuardLocked:
 
 class TestOnlyTheChatTools:
     def test_what_a_chat_can_ever_have(self):
-        assert DEFAULT_TOOLS == ("feishu_send", "feishu_history", "feishu_draw")
+        assert DEFAULT_TOOLS == (
+            "feishu_send",
+            "feishu_history",
+            "feishu_draw",
+            "feishu_docs_find",
+            "feishu_docs_read",
+            "feishu_docs_change",
+        )
         brought = FeishuGuardPlugin().contribute_tools()
-        assert [tool.tool_name for tool in brought] == ["feishu_draw"]
+        assert [tool.tool_name for tool in brought] == [
+            "feishu_draw",
+            "feishu_docs_find",
+            "feishu_docs_read",
+            "feishu_docs_change",
+        ]
 
     @pytest.mark.parametrize("name", ["computer_look", "computer_do"])
     def test_an_old_config_cannot_bring_a_computer_tool_back(self, name):

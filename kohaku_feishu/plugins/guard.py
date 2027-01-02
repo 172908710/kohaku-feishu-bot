@@ -1,8 +1,8 @@
 """``feishu_guard`` plugin: a Feishu-facing creature may use its Feishu tools.
 
 Adapted from kt-qqbot v0.3.2 (Apache-2.0) ``kt_qqbot/plugins/guard.py`` with changes:
-- default deny: only the Feishu tools (and feishu_draw while switched on) may
-  run, where the original blocked the
+- default deny: only the Feishu tools (and feishu_draw and the document tools
+  while switched on) may run, where the original blocked the
   ``group_*`` / ``drive_*`` tools and let everything else through;
 - options can only take tools away: ``blocked_tools`` and ``blocked_prefixes``
   are gone, and no sub-agent runs;
@@ -10,15 +10,18 @@ Adapted from kt-qqbot v0.3.2 (Apache-2.0) ``kt_qqbot/plugins/guard.py`` with cha
 - new: a mistake in an option is logged instead of raising, and leaves at
   most the two Feishu tools;
 - new: it re-adds the feed trigger after a stop/start cycle;
-- new: it brings feishu_draw, on until switched off in the settings page;
+- new: it brings feishu_draw and the three document tools, each of the two
+  features on until switched off in the settings page, and with the document
+  tools the rules for them;
 - new: outgoing model requests omit KT's generated local MCP section, the
   slips KT pins on messages and the places of files KT keeps.
 
 Nobody in Feishu may run commands, read or write files, or operate KT on the
 computer KT runs on. This plugin is how that is kept, so nothing widens it:
 
-1. Tools. Only ``feishu_send`` and ``feishu_history``, and ``feishu_draw`` while
-   drawing is switched on, are shown or run, and only as this package's own
+1. Tools. Only ``feishu_send`` and ``feishu_history``, ``feishu_draw`` while
+   drawing is switched on, and in one person's private chat ``feishu_docs_*``
+   while documents are, are shown or run, and only as this package's own
    classes: a custom tool that takes one of the names does not run.
    ``allow_tools`` narrows these and ``deny_tools`` removes from them; any other
    name is logged and ignored. With nothing left, the model is shown no tool and
@@ -39,9 +42,12 @@ computer KT runs on. This plugin is how that is kept, so nothing widens it:
    mid-run stays removed) and re-adds it on the next start. Only the
    public ``list`` / ``get_trigger`` / ``add`` surface is used; a failure
    is logged (exception type name only) and never blocks the start.
-5. Bring ``feishu_draw`` (:mod:`..drawing`), so that every AI with this guard
-   has it, a resumed one too. Whether the model is shown it is asked again at
-   each request, so the switch takes effect at once.
+5. Bring ``feishu_draw`` (:mod:`..drawing`) and the document tools
+   (:mod:`..docstools`, :mod:`..docschange`), so that every AI with this guard
+   has them, a resumed one too. Whether the model is shown them is asked again
+   at each request, so a switch takes effect at once. While it has the document
+   tools it is also told how to go about them: KT resumes a chat with the prompt
+   it was made with, so what stands in the template never reaches an older one.
 6. Request privacy. Strip KT's generated MCP system section, and the slips KT
    pinned on messages, from the outgoing request only, never the saved
    conversation or other AI. A slip is a note of KT to the model: which skills
@@ -102,6 +108,10 @@ from kohakuterrarium.modules.plugin.base import (
     ToolVisibility,
 )
 
+from kohaku_feishu import clouddocs
+from kohaku_feishu.docschange import DOCS_TOOLS, FeishuDocsChangeTool
+from kohaku_feishu.docschange import rules as docs_rules
+from kohaku_feishu.docstools import FeishuDocsFindTool, FeishuDocsReadTool, chat_of
 from kohaku_feishu.drawing import TOOL_NAME as DRAW_TOOL
 from kohaku_feishu.drawing import Askers, FeishuDrawTool, load_settings
 from kohaku_feishu.tools import FeishuHistoryTool, FeishuSendTool
@@ -111,13 +121,17 @@ logger = logging.getLogger(__name__)
 
 # what a chat creature is for, and all that is left after an unreadable option
 FEISHU_TOOLS = ("feishu_send", "feishu_history")
-# Everything a Feishu chat can ever have; feishu_draw only while switched on
-DEFAULT_TOOLS = (*FEISHU_TOOLS, DRAW_TOOL)
+# Everything a Feishu chat can ever have; feishu_draw only while switched on, the
+# document tools only while switched on and only in one person's private chat
+DEFAULT_TOOLS = (*FEISHU_TOOLS, DRAW_TOOL, *DOCS_TOOLS)
 # the class that must be behind each of those names
 OWN_TOOLS: dict[str, type] = {
     "feishu_send": FeishuSendTool,
     "feishu_history": FeishuHistoryTool,
     DRAW_TOOL: FeishuDrawTool,
+    "feishu_docs_find": FeishuDocsFindTool,
+    "feishu_docs_read": FeishuDocsReadTool,
+    "feishu_docs_change": FeishuDocsChangeTool,
 }
 # absent before KT 2.2.1, where this module must still load and hide every tool
 PluginLockedError: type[Exception] = getattr(plugin_base, "PluginLockedError", ValueError)
@@ -366,11 +380,25 @@ class FeishuGuardPlugin(BasePlugin):
         )
         if DRAW_TOOL in usable and not load_settings().enabled:
             usable = usable.difference({DRAW_TOOL})
+        if usable.intersection(DOCS_TOOLS) and not self._documents_usable(context):
+            usable = usable.difference(DOCS_TOOLS)
         return usable
 
+    def _documents_usable(self, context: Any) -> bool:
+        """A person's documents: while switched on, in the private chat of one person."""
+        if not clouddocs.load_settings().enabled:
+            return False
+        agent = getattr(context, "host_agent", None) if context is not None else None
+        return agent is not None and chat_of(agent) is not None
+
     def contribute_tools(self) -> list[Any]:
-        """Every guarded AI has feishu_draw; whether it is shown is asked each time."""
-        return [FeishuDrawTool(self._askers)]
+        """Every guarded AI has these; whether each is shown is asked each time."""
+        return [
+            FeishuDrawTool(self._askers),
+            FeishuDocsFindTool(self._askers),
+            FeishuDocsReadTool(self._askers),
+            FeishuDocsChangeTool(self._askers),
+        ]
 
     def get_tool_visibility(self, context: PluginContext) -> ToolVisibility | None:
         """Show exactly what may run, and no sub-agent."""
@@ -382,6 +410,14 @@ class FeishuGuardPlugin(BasePlugin):
             logger.warning("no tool is shown", extra={"error": type(exc).__name__})
             usable = frozenset()
         return ToolVisibility(allowed_tools=usable, allowed_subagents=frozenset())
+
+    def get_prompt_content(self, context: PluginContext) -> str | None:
+        """How to go about a person's documents, with those of the tools this AI has.
+
+        KT asks before each request, and tells the model when the answer changed.
+        """
+        tools = self._usable_tools(context).intersection(DOCS_TOOLS)
+        return docs_rules(tools) if tools else None
 
     async def pre_llm_call(self, messages: list[dict], **kwargs: Any) -> list[dict] | None:
         """Omit what is of this computer from this request, not from its history."""
@@ -500,6 +536,10 @@ class FeishuGuardPlugin(BasePlugin):
         self._refuse_unless_permitted(name)
         if name == DRAW_TOOL and not load_settings().enabled:
             raise PluginBlockError(f"{name} is not available: 画图功能没有打开。")
+        if name in DOCS_TOOLS and not self._documents_usable(self._context):
+            raise PluginBlockError(
+                f"{name} is not available: 飞书文档功能没有打开，或者这里不是一个人的私聊。"  # noqa: RUF001
+            )
         if type(kwargs.get("tool")) is not OWN_TOOLS.get(name):
             raise PluginBlockError(
                 f"{name} is not available: the tool behind that name is not the "

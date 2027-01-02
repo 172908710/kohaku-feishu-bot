@@ -2,7 +2,7 @@
 
 Everything Feishu asks of an AI is worked on inside KT's own sandbox, in its
 tightest profile, ``PURE``: a tool may read no file, write no file, open no
-connection and start no program. This package's three tools name no path and no
+connection and start no program. This package's own tools name no path and no
 address of the AI's choosing, so they run as before.
 
 ``feishu_guard`` already refuses every other tool. This is a second wall that
@@ -11,7 +11,7 @@ stopped here.
 
 KT's sandbox judges a tool by the paths and addresses it says it uses, and lets
 through one that says nothing (KT has one that starts a program that way). So
-this one runs no tool but the three, whatever a tool says of itself.
+this one runs no tool but those, whatever a tool says of itself.
 
 What it is not: KT checks before a tool runs. On Windows the operating system
 confines nothing, and the KT process itself, which receives the messages and

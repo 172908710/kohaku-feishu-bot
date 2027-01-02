@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import yaml
+from kohaku_feishu.usertokens import Grant, UserTokens
 from kohakuterrarium.api.ext import UICallContext
 from kohakuterrarium.llm.discovery import DiscoveredModel, ModelDiscoveryError
 from kohakuterrarium.llm.discovery import cache as catalog_cache
@@ -30,8 +31,8 @@ from kohakuterrarium.studio.identity import node_settings
 from kohakuterrarium.studio.identity.llm import default as llm_default
 from kohakuterrarium.utils.config_dir import config_dir
 
+from kohaku_feishu import clouddocs, drawing, paths, ui_owner
 from kohaku_feishu import credentials as credentials_mod
-from kohaku_feishu import drawing, paths, ui_owner
 from kohaku_feishu import hub as hub_mod
 from kohaku_feishu.api import FeishuApi
 from kohaku_feishu.credentials import Credentials, CredentialStore
@@ -64,6 +65,8 @@ ACTIONS: list[tuple[str, dict]] = [
     ("restore", {"type": "p2p", "id": USER}),
     ("set_store_unmentioned", {"value": True}),
     ("set_drawing", {"value": True}),
+    ("set_docs", {"value": True}),
+    ("forget_docs", {"id": USER}),
     ("clear_history", {}),
     ("disconnect", {}),
     ("delete_credentials", {}),
@@ -364,10 +367,10 @@ class TestOwnerContract:
         assert state["connection"]["state"] == "no_credentials"
         assert state["connection"]["text"] == "还没填凭证"
         assert state["allowed"] == state["ignored"] == [] and "pending" not in state
-        assert state["store_unmentioned"] is False
+        assert state["store_unmentioned"] is True
         assert state["warnings"] == [] and state["settings_error"] == ""
         assert state["about"]["package"] == "kohaku-feishu-bot"
-        assert state["about"]["version"] == "0.3.3"
+        assert state["about"]["version"] == "0.3.4"
         assert "基于 KohakuTerrarium" in state["about"]["text"]
         assert state["about"]["url"] == "https://github.com/Kohaku-Lab/KohakuTerrarium"
         json.dumps(state)  # goes over a WebSocket
@@ -382,6 +385,11 @@ class TestOwnerContract:
             ("remove", {"type": "p2p"}),
             ("set_store_unmentioned", {"value": "false"}),
             ("set_drawing", {"value": "true"}),
+            ("set_docs", {"value": "true"}),
+            ("set_docs", {}),
+            ("forget_docs", {"id": " "}),
+            ("forget_docs", {"id": 7}),
+            ("forget_docs", {}),
             ("delete_credentials", {"clear_history": "false"}),
             ("set_label", {"type": "p2p", "id": USER, "label": 3}),
         ):
@@ -848,11 +856,12 @@ class TestPeople:
 
     async def test_store_unmentioned_toggle(self, feishu, make_ui):
         ui = await online(feishu, make_ui)
-        assert (await call(ui, "set_store_unmentioned", {"value": True}))["ok"]
         assert ui.ui_state()["store_unmentioned"] is True
-        assert the_hub().settings.store_unmentioned() is True
         assert (await call(ui, "set_store_unmentioned", {"value": False}))["ok"]
         assert ui.ui_state()["store_unmentioned"] is False
+        assert the_hub().settings.store_unmentioned() is False
+        assert (await call(ui, "set_store_unmentioned", {"value": True}))["ok"]
+        assert ui.ui_state()["store_unmentioned"] is True
 
 
 # ── disconnect, delete, clear ───────────────────────────────────────
@@ -1795,7 +1804,7 @@ class TestDeleteSaysWhatIsKept:
         assert labelled["ok"], labelled
         result = await call(ui, "delete_credentials", {"clear_history": clear})
         assert result["ok"], result
-        for words in ("在用和不回复的名单", "备注", "继续生效"):
+        for words in ("在用和不回复的名单", "继续生效"):
             assert words in result["message"], result
         assert (await save(ui))["ok"]  # the same app again: what the sentence promises
         assert [row["id"] for row in ui.ui_state()["allowed"]] == [USER]
@@ -2649,3 +2658,415 @@ class TestDrawing:
         reply = await call(ui, "set_drawing", {"value": False})
         assert not reply["ok"] and "没有保存" in reply["message"]
         assert ui.ui_state()["drawing"]["enabled"] is True
+
+
+# ── a person's own documents ────────────────────────────────────────
+
+
+def allows(
+    who: str = USER, scopes=clouddocs.READ_SCOPES, *, since: float = 1000.0, unused: float = 0.0
+) -> Grant:
+    """This person let the AI into their documents: kept as the program keeps it.
+    ``unused`` is for how many seconds nothing was done with it."""
+    grant = Grant(
+        access_token=f"u-ACCESS-secret-of-{who}",
+        refresh_token=f"ur-REFRESH-secret-of-{who}",
+        access_until=time.time() - unused + 7200.0,
+        refresh_until=time.time() - unused + 604800.0,
+        scopes=tuple(scopes),
+        since=since,
+    )
+    UserTokens(APP).put(who, grant)
+    return grant
+
+
+def accounts(hub: hub_mod.FeishuHub, *, reached: bool = True) -> list[tuple[str, str]]:
+    """Feishu's side of taking a grant back, for this hub: what was taken back
+    there, or with ``reached`` false what Feishu was asked for in vain."""
+    revoked: list[tuple[str, str]] = []
+
+    async def revoke(token: str, hint: str = "refresh_token") -> bool:
+        revoked.append((token, hint))
+        return reached
+
+    auth = SimpleNamespace(revoke=revoke)
+    hub.docs = clouddocs.Desk(hub, auth_factory=lambda creds: auth)
+    return revoked
+
+
+def granted(ui: FeishuBotUI) -> list[str]:
+    return [person["id"] for person in ui.ui_state()["docs"]["people"]]
+
+
+class TestDocs:
+    """A person's own documents: the switch, who allowed it, and taking that back."""
+
+    async def test_on_until_switched_off_here(self, make_ui):
+        ui = make_ui()
+        docs = ui.ui_state()["docs"]
+        assert docs == {"enabled": True, "people": [], "error": ""}
+        reply = await call(ui, "set_docs", {"value": False})
+        assert reply["ok"] and "不用重新授权" in reply["message"]
+        assert not clouddocs.load_settings().enabled
+        assert ui.ui_state()["docs"]["enabled"] is False
+        reply = await call(ui, "set_docs", {"value": True})
+        assert reply["ok"] and "私聊" in reply["message"] and "确认修改" in reply["message"]
+        assert clouddocs.load_settings().enabled
+        assert ui.ui_state()["docs"]["enabled"] is True
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_the_box_is_right_even_when_the_rest_cannot_be_read(
+        self, make_ui, monkeypatch, enabled
+    ):
+        clouddocs.save_settings(clouddocs.DocsSettings(enabled=enabled))
+        ui = make_ui()
+
+        def broken():
+            raise RuntimeError("synthetic")
+
+        monkeypatch.setattr(ui, "_current", broken)
+        docs = ui.ui_state()["docs"]
+        assert docs == {"enabled": enabled, "people": [], "error": ""}
+
+    async def test_a_setting_that_cannot_be_saved(self, make_ui, monkeypatch):
+        def refuse(settings):
+            raise PermissionError("synthetic")
+
+        monkeypatch.setattr(clouddocs, "save_settings", refuse)
+        ui = make_ui()
+        reply = await call(ui, "set_docs", {"value": False})
+        assert not reply["ok"] and "没有保存" in reply["message"]
+        assert ui.ui_state()["docs"]["enabled"] is True  # as it was: the page shows what holds
+
+    async def test_who_allowed_it_and_how_far(self, feishu, make_ui):
+        ui = await online(feishu, make_ui)
+        await deliver(feishu, "om_1")
+        assert (await call(ui, "set_label", {"type": "p2p", "id": USER, "label": "张三"}))["ok"]
+        later = allows(OTHER_USER, clouddocs.WRITE_SCOPES, since=2000.0)
+        first = allows(USER, since=1000.0)
+        state = ui.ui_state()
+        assert state["docs"]["error"] == ""
+        one, other = state["docs"]["people"]  # in the order in which they agreed
+        assert one | {"name": ""} == {
+            "id": USER,
+            "label": "张三",
+            "name": "",
+            "code": "#a3f9",
+            "can_change": False,
+            "since": 1000.0,
+            "lapsed": False,
+        }
+        assert one["name"] == state["allowed"][0]["name"]
+        assert (other["id"], other["label"], other["code"]) == (OTHER_USER, "", "#77aa")
+        assert (other["can_change"], other["since"], other["lapsed"]) == (True, 2000.0, False)
+        text = json.dumps(state, ensure_ascii=False)
+        for grant in (first, later):
+            assert grant.access_token not in text and grant.refresh_token not in text
+        assert "secret-of" not in text
+        # and nobody but an administrator is told who
+        assert "docs" not in ui.ui_state(context(admin=False))
+
+    @pytest.mark.parametrize(
+        ("unused", "lapsed"),
+        [
+            (3 * 86400.0, False),  # its token is past its time, a renewal is to be had
+            (604800.0 - 120.0, False),
+            (604800.0 - 30.0, True),  # so close to the end no renewal is tried any more
+            (8 * 86400.0, True),
+        ],
+    )
+    async def test_one_that_ran_out_is_marked(self, feishu, make_ui, unused, lapsed):
+        """By the rule by which the program asks them to agree anew."""
+        ui = await online(feishu, make_ui)
+        mine = allows(USER, unused=unused)
+        [person] = ui.ui_state()["docs"]["people"]
+        assert person["lapsed"] is lapsed
+        assert ui_owner.ran_out(mine, time.time()) is lapsed
+
+    async def test_grants_that_no_key_opens_any_more_are_nobody_s(self, feishu, make_ui):
+        """Without the key they are worth nothing, to anybody: the page shows
+        nobody, and no failure."""
+        ui = await online(feishu, make_ui)
+        allows(USER)
+        UserTokens(APP).keeper.forget()
+        docs = ui.ui_state()["docs"]
+        assert docs == {"enabled": True, "people": [], "error": ""}
+
+    async def test_a_list_that_cannot_be_read(self, feishu, make_ui, monkeypatch):
+        ui = await online(feishu, make_ui)
+        allows()
+
+        def broken(self):
+            raise PermissionError("synthetic")
+
+        monkeypatch.setattr(UserTokens, "people", broken)
+        state = ui.ui_state()
+        assert state["docs"]["people"] == [] and "PermissionError" in state["docs"]["error"]
+        assert state["connection"]["state"] == "connected" and not state["settings_error"]
+
+    async def test_taking_one_back_here_and_at_feishu(self, feishu, make_ui):
+        ui = await online(feishu, make_ui)
+        revoked = accounts(the_hub())
+        mine, theirs = allows(USER), allows(OTHER_USER)
+        reply = await call(ui, "forget_docs", {"id": USER})
+        assert reply["ok"] and "已取消" in reply["message"]
+        assert "作废" not in reply["message"]  # Feishu was asked: nothing to add
+        assert UserTokens(APP).people() == {OTHER_USER: theirs}
+        assert revoked == [
+            (mine.refresh_token, "refresh_token"),
+            (mine.access_token, "access_token"),
+        ]
+        assert granted(ui) == [OTHER_USER]
+        reply = await call(ui, "forget_docs", {"id": USER})
+        assert not reply["ok"] and "没有文档授权" in reply["message"]
+        assert UserTokens(APP).people() == {OTHER_USER: theirs}
+
+    async def test_taking_one_back_where_feishu_does_not_answer(self, feishu, make_ui):
+        """What this computer keeps goes all the same: nobody can use it then."""
+        ui = await online(feishu, make_ui)
+        asked = accounts(the_hub(), reached=False)
+        mine = allows(USER)
+        reply = await call(ui, "forget_docs", {"id": USER})
+        assert reply["ok"] and "已取消" in reply["message"], reply
+        assert UserTokens(APP).people() == {} and granted(ui) == []
+        assert (mine.refresh_token, "refresh_token") in asked
+
+    async def test_taking_one_back_while_not_connected(self, feishu, make_ui):
+        ui = await online(feishu, make_ui)
+        assert (await call(ui, "disconnect"))["ok"]
+        assert hub_mod.running_hubs() == {}
+        allows(USER)
+        theirs = allows(OTHER_USER)
+        assert granted(ui) == [USER, OTHER_USER] or granted(ui) == [OTHER_USER, USER]
+        reply = await call(ui, "forget_docs", {"id": USER})
+        assert reply["ok"], reply
+        # and the admin is told that Feishu knows nothing of it
+        assert "没连着飞书" in reply["message"] and "没有请飞书作废" in reply["message"]
+        assert "7 天" in reply["message"]
+        assert UserTokens(APP).people() == {OTHER_USER: theirs}
+
+    async def test_a_hub_that_lost_its_app_takes_nothing_back_at_feishu(self, feishu, make_ui):
+        ui = await online(feishu, make_ui)
+        hub = the_hub()
+        asked = accounts(hub)
+        allows(USER)
+        hub.unbound = True
+        reply = await call(ui, "forget_docs", {"id": USER})
+        assert reply["ok"] and "没有请飞书作废" in reply["message"], reply
+        assert UserTokens(APP).people() == {} and asked == []
+
+    async def test_taking_one_back_before_there_are_credentials(self, make_ui):
+        reply = await call(make_ui(), "forget_docs", {"id": USER})
+        assert not reply["ok"] and "还没填凭证" in reply["message"]
+
+    async def test_one_that_could_not_be_forgotten_is_said(self, feishu, make_ui, monkeypatch):
+        ui = await online(feishu, make_ui)
+        accounts(the_hub())
+        allows(USER)
+
+        def broken(self, open_id):
+            raise PermissionError("synthetic")
+
+        monkeypatch.setattr(UserTokens, "drop", broken)
+        reply = await call(ui, "forget_docs", {"id": USER})
+        assert not reply["ok"] and "PermissionError" in reply["message"]
+        assert granted(ui) == [USER]
+
+    async def test_where_the_way_through_the_bot_breaks_off_it_is_forgotten_here_all_the_same(
+        self, feishu, make_ui, monkeypatch
+    ):
+        """Whether Feishu was asked by then, nobody knows: the admin is told that."""
+        ui = await online(feishu, make_ui)
+        allows(USER)
+
+        async def broken(open_id):
+            raise RuntimeError("synthetic")
+
+        monkeypatch.setattr(the_hub().docs, "forget", broken)
+        reply = await call(ui, "forget_docs", {"id": USER})
+        assert reply["ok"], reply
+        assert "不确定有没有请到飞书作废" in reply["message"] and "没连着" not in reply["message"]
+        assert UserTokens(APP).people() == {}
+
+    @pytest.mark.parametrize("everybody", [False, True])
+    async def test_what_went_before_the_way_broke_off_counts_as_taken_back(
+        self, feishu, make_ui, everybody
+    ):
+        """The grant is dropped here first, then Feishu is asked: where that raises,
+        the admin is not told that there was none."""
+        ui = await online(feishu, make_ui)
+        allows(USER)
+        allows(OTHER_USER)
+
+        async def revoke(token: str, hint: str = "refresh_token") -> bool:
+            raise RuntimeError("synthetic")
+
+        auth = SimpleNamespace(revoke=revoke)
+        the_hub().docs = clouddocs.Desk(the_hub(), auth_factory=lambda creds: auth)
+        if everybody:
+            reply = await call(ui, "delete_credentials")
+            assert reply["ok"] and "2 个人的文档授权也一起清掉了" in reply["message"], reply
+            assert not UserTokens(APP).path.exists()
+        else:
+            reply = await call(ui, "forget_docs", {"id": USER})
+            assert reply["ok"] and "已取消他的文档授权" in reply["message"], reply
+            assert list(UserTokens(APP).people()) == [OTHER_USER]
+        assert "不确定有没有请到飞书作废" in reply["message"]
+
+    async def test_nothing_of_a_token_is_logged_or_told(
+        self, feishu, make_ui, monkeypatch, debug_log_cap
+    ):
+        ui = await online(feishu, make_ui)
+        accounts(the_hub(), reached=False)
+        await deliver(feishu, "om_1")
+        held = [allows(USER, clouddocs.WRITE_SCOPES), allows(OTHER_USER)]
+        told = [json.dumps(ui.ui_state(), ensure_ascii=False)]
+        told.append(str(await call(ui, "forget_docs", {"id": OTHER_USER})))
+
+        async def broken(open_id):
+            raise RuntimeError(f"synthetic {held[0].access_token}")
+
+        monkeypatch.setattr(the_hub().docs, "forget", broken)
+        told.append(str(await call(ui, "remove", {"type": "p2p", "id": USER})))
+        held.append(allows(USER))
+
+        def unreadable(self):
+            raise PermissionError(f"synthetic {held[0].refresh_token}")
+
+        monkeypatch.setattr(UserTokens, "drop_all", unreadable)
+        told.append(str(await call(ui, "delete_credentials")))
+        assert "PermissionError" in told[-1]
+        everything = "\n".join([*told, *debug_log_cap])
+        assert "secret-of" not in everything
+        for grant in held:
+            assert grant.access_token not in everything
+            assert grant.refresh_token not in everything
+
+    async def test_removing_a_person_takes_their_grant_back(self, feishu, make_ui):
+        ui = await online(feishu, make_ui)
+        revoked = accounts(the_hub())
+        await deliver(feishu, "om_1")
+        mine = allows(USER, clouddocs.WRITE_SCOPES)
+        theirs = allows(OTHER_USER)
+        reply = await call(ui, "remove", {"type": "p2p", "id": USER})
+        assert reply["ok"] and "立刻生效" in reply["message"]
+        assert "文档授权也一起取消了" in reply["message"] and "作废" not in reply["message"]
+        assert UserTokens(APP).people() == {OTHER_USER: theirs}
+        assert (mine.refresh_token, "refresh_token") in revoked and len(revoked) == 2
+
+    async def test_removing_a_person_while_not_connected_says_what_feishu_was_not_asked(
+        self, feishu, make_ui
+    ):
+        ui = await online(feishu, make_ui)
+        await deliver(feishu, "om_1")
+        assert (await call(ui, "disconnect"))["ok"]
+        allows(USER)
+        reply = await call(ui, "remove", {"type": "p2p", "id": USER})
+        assert reply["ok"] and "文档授权也一起取消了" in reply["message"], reply
+        assert "没有请飞书作废" in reply["message"]
+        assert UserTokens(APP).people() == {}
+
+    async def test_removing_says_nothing_of_documents_where_there_is_no_grant(
+        self, feishu, make_ui
+    ):
+        ui = await online(feishu, make_ui)
+        revoked = accounts(the_hub())
+        await deliver(feishu, "om_1")
+        await deliver(feishu, "om_2", chat_type="group", chat_id=CHAT, mention_bot=True)
+        theirs = allows(OTHER_USER)
+        for target in ({"type": "p2p", "id": USER}, {"type": "group", "id": CHAT}):
+            reply = await call(ui, "remove", target)
+            assert reply["ok"] and "文档" not in reply["message"], reply
+        assert UserTokens(APP).people() == {OTHER_USER: theirs} and revoked == []
+
+    async def test_removing_says_so_when_the_grant_stayed(self, feishu, make_ui, monkeypatch):
+        ui = await online(feishu, make_ui)
+        accounts(the_hub())
+        await deliver(feishu, "om_1")
+        assert (await call(ui, "set_label", {"type": "p2p", "id": USER, "label": "张三"}))["ok"]
+        allows(USER)
+
+        def broken(self, open_id):
+            raise PermissionError("synthetic")
+
+        monkeypatch.setattr(UserTokens, "drop", broken)
+        reply = await call(ui, "remove", {"type": "p2p", "id": USER})
+        assert reply["ok"] and "立刻生效" in reply["message"]  # removed they are
+        assert "文档授权没有清掉（PermissionError）" in reply["message"]
+        assert "再移除一次" in reply["message"]
+        state = ui.ui_state()
+        assert state["allowed"] == []
+        [person] = state["docs"]["people"]  # still to be found there, by the same name
+        assert (person["id"], person["label"]) == (USER, "张三")
+
+    async def test_deleting_the_credentials_takes_every_grant_back(self, feishu, make_ui):
+        ui = await online(feishu, make_ui)
+        revoked = accounts(the_hub())
+        mine, theirs = allows(USER), allows(OTHER_USER, clouddocs.WRITE_SCOPES)
+        reply = await call(ui, "delete_credentials")
+        assert reply["ok"] and "2 个人的文档授权也一起清掉了" in reply["message"], reply
+        assert "作废" not in reply["message"]
+        assert not UserTokens(APP).path.exists()
+        assert sorted(revoked) == sorted(
+            (token, hint)
+            for grant in (mine, theirs)
+            for token, hint in (
+                (grant.refresh_token, "refresh_token"),
+                (grant.access_token, "access_token"),
+            )
+        )
+
+    async def test_deleting_them_while_not_connected_forgets_here(self, feishu, make_ui):
+        ui = await online(feishu, make_ui)
+        assert (await call(ui, "disconnect"))["ok"]
+        allows(USER)
+        reply = await call(ui, "delete_credentials")
+        assert reply["ok"] and "1 个人的文档授权也一起清掉了" in reply["message"], reply
+        # disconnected first, nobody asks Feishu: the admin is told
+        assert "没有请飞书作废" in reply["message"]
+        assert not UserTokens(APP).path.exists()
+
+    async def test_deleting_them_without_any_grant_says_nothing_of_documents(
+        self, feishu, make_ui
+    ):
+        ui = await online(feishu, make_ui)
+        reply = await call(ui, "delete_credentials")
+        assert reply["ok"] and "文档" not in reply["message"], reply
+
+    async def test_deleting_what_the_environment_has_too_keeps_the_grants(
+        self, feishu, make_ui, monkeypatch
+    ):
+        monkeypatch.setenv("FEISHU_APP_ID", APP)
+        monkeypatch.setenv("FEISHU_APP_SECRET", SECRET)
+        ui = await online(feishu, make_ui)
+        revoked = accounts(the_hub())
+        mine = allows(USER)
+        reply = await call(ui, "delete_credentials")
+        assert reply["ok"] and "程序仍会使用它" in reply["message"], reply
+        assert "文档" not in reply["message"]
+        assert UserTokens(APP).people() == {USER: mine} and revoked == []
+
+    async def test_deleting_says_where_the_grants_are_when_they_stayed(
+        self, feishu, make_ui, monkeypatch
+    ):
+        ui = await online(feishu, make_ui)
+        accounts(the_hub())
+        allows(USER)
+
+        def broken(self):
+            raise PermissionError("synthetic")
+
+        monkeypatch.setattr(UserTokens, "drop_all", broken)
+        reply = await call(ui, "delete_credentials")
+        assert reply["ok"] and "凭证已删除" in reply["message"], reply
+        assert "文档授权没有清掉（PermissionError）" in reply["message"]
+        assert str(UserTokens(APP).path) in reply["message"]
+        assert CredentialStore().list_app_ids() == []
+
+    async def test_clearing_the_history_leaves_the_grants(self, feishu, make_ui):
+        ui = await online(feishu, make_ui)
+        revoked = accounts(the_hub())
+        await deliver(feishu, "om_1")
+        mine = allows(USER)
+        assert (await call(ui, "clear_history"))["ok"]
+        assert UserTokens(APP).people() == {USER: mine} and revoked == []

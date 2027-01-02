@@ -20,6 +20,7 @@ import contextlib
 import json
 import os
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
@@ -33,7 +34,7 @@ from kohakuterrarium.modules.ui_owner import (
 )
 from kohakuterrarium.utils.logging import get_logger
 
-from . import __version__, drawing
+from . import __version__, clouddocs, drawing
 from . import hub as hub_mod
 from .api import FeishuApi
 from .credentials import (
@@ -50,9 +51,11 @@ from .credentials import (
 )
 from .errors import QUOTA_TEXT, ApiError
 from .filelock import FileLock
+from .grants import ran_out
 from .paths import credentials_path, message_seen_path, root_dir, router_work_dir
 from .settings import MAX_LABEL_CHARS, Settings, SettingsError, SettingsUnavailable
 from .store import ChatStore, ClearNotCompleteError
+from .usertokens import UserTokens
 
 logger = get_logger("kohaku_feishu.ui")
 
@@ -112,6 +115,19 @@ _TEST_APP_DISABLED = (
     "已经发布过的话，请公司的飞书管理员在管理后台启用它。"
 )
 _FORBIDDEN = "只有管理员可以操作"
+# What people allowed for their documents went from this computer, and Feishu was
+# not asked to void it, or it is not known that it was. Nobody can use it any more:
+# it was kept here alone. A week is how long Feishu lets a renewal be had.
+_GRANTS_ONLY_HERE = (
+    "机器人现在没连着飞书，所以只删掉了这台电脑上存的授权凭证，没有请飞书作废；"
+    "飞书那边的最长 7 天后自己失效。"
+)
+# The way through the bot broke off. Mostly that is this computer's doing, before
+# Feishu was asked at all; what Feishu itself turns down breaks nothing off.
+_GRANTS_FEISHU_UNKNOWN = (
+    "取消的过程中程序出了错，所以只能确定这台电脑上存的授权凭证已经删掉，"
+    "不确定有没有请到飞书作废；飞书那边的最长 7 天后自己失效。"
+)
 # How to move an AI to the current app. A feed or router without a fixed app
 # asks for the default one each time it starts (FeishuFeedTrigger._acquire_hub,
 # FeishuRouterPlugin.on_agent_start).
@@ -711,6 +727,13 @@ class FeishuBotUI(UIOwnerMixin):
                 return partial(self._set_store_unmentioned, _flag(args, "value"))
             case "set_drawing":
                 return partial(self._set_drawing, _flag(args, "value"))
+            case "set_docs":
+                return partial(self._set_docs, _flag(args, "value"))
+            case "forget_docs":
+                open_id = _text(args, "id")
+                if not open_id:
+                    raise OwnerArgumentError("参数 id 不能为空。")
+                return partial(self._forget_docs, open_id)
             case "set_label":
                 kind, ident = _target(args)
                 return partial(self._set_label, kind, ident, _text(args, "label"))
@@ -931,14 +954,27 @@ class FeishuBotUI(UIOwnerMixin):
             return _fail("没有保存的凭证。")
         self._memory.set_auto_connect(app_id, False)
         self._cancel_retry()
+        # What people allowed for their documents was given to this app and goes with
+        # it: now, while a hub can still take it back at Feishu. Not when the
+        # environment keeps the app in use.
+        granted, not_forgotten, only_here = (
+            (0, "", "") if from_env else await self._forget_grants(app_id)
+        )
         await self._release()
         store.remove(app_id)
         hub = hub_mod.running_hubs().get(app_id)
         await hub_mod.apply_credentials(app_id)  # unbinds a hub others still hold
         message = (
-            "凭证已删除。在用和不回复的名单、备注还保留着，"
+            "凭证已删除。在用和不回复的名单还保留着，"
             "以后重新填写这个应用时会继续生效。"
         )
+        if granted:
+            message += f"{granted} 个人的文档授权也一起清掉了。{only_here}"
+        if not_forgotten:
+            message += (
+                f"同事的文档授权没有清掉（{not_forgotten}），"
+                f"请手动删除这个文件：{UserTokens(app_id).path}。"
+            )
         if from_env:
             message += "这台电脑的环境变量里还有这个应用的凭证，程序仍会使用它。"
         elif hub is not None:
@@ -1024,11 +1060,19 @@ class FeishuBotUI(UIOwnerMixin):
         settings = Settings(app_id)
         if ident not in settings.snapshot()[_allow_key(kind)]:
             return _fail("名单里没有这一项，请刷新页面。")
+        removed = "已移除，立刻生效。要再回复，在「不回复的」里点恢复。"
         if kind == "group":
             settings.disallow_chat(ident)
-        else:
-            settings.disallow_user(ident)
-        return _ok("已移除，立刻生效。要再回复，在「不回复的」里点恢复。")
+            return _ok(removed)
+        settings.disallow_user(ident)
+        # nothing of theirs is kept: nor what they allowed for their documents
+        granted, not_forgotten, only_here = await self._forget_grants(app_id, ident)
+        if not_forgotten:
+            return _ok(
+                f"{removed}但他的文档授权没有清掉（{not_forgotten}），"
+                "请在「不回复的」里点恢复，再移除一次。"
+            )
+        return _ok(removed + (f"他的文档授权也一起取消了。{only_here}" if granted else ""))
 
     async def _set_label(self, kind: str, ident: str, label: str) -> dict:
         app_id = self._app_id()
@@ -1059,6 +1103,73 @@ class FeishuBotUI(UIOwnerMixin):
         if value:
             return _ok("已打开画图：没有张数上限，会用掉中转站账号的额度。")
         return _ok("已关闭画图。")
+
+    async def _set_docs(self, value: bool) -> dict:
+        try:
+            clouddocs.save_settings(clouddocs.DocsSettings(enabled=value))
+        except OSError:
+            return _fail("这项设置没有保存成功，请再试一次。")
+        if value:
+            return _ok(
+                "已打开文档功能，只在私聊里有。同事发「文档授权」并在飞书里点同意之后，"
+                "AI 才能看他本人能看的文档；要改，他还要再同意一次，"
+                "每次改之前也要他本人回「确认修改」。"
+            )
+        return _ok(
+            "已关闭文档功能，AI 现在看不了也改不了任何人的文档。"
+            "已经授权的人不用重新授权，再打开就能接着用。"
+        )
+
+    async def _forget_docs(self, open_id: str) -> dict:
+        app_id = self._app_id()
+        if not app_id:
+            return _fail("还没填凭证。")
+        granted, not_forgotten, only_here = await self._forget_grants(app_id, open_id)
+        if not_forgotten:
+            return _fail(f"没有取消成功（{not_forgotten}），请再试一次。")
+        if not granted:
+            return _fail("这个人现在没有文档授权，请刷新页面。")
+        return _ok(
+            f"已取消他的文档授权。{only_here}他要再用，重新发「文档授权」并点同意就行。"
+        )
+
+    async def _forget_grants(
+        self, app_id: str, open_id: str | None = None
+    ) -> tuple[int, str, str]:
+        """Forget what one person, or everybody, allowed for their documents: with a
+        hub that has the app, at Feishu too; else what this computer keeps, which
+        is all there is of it. Returns how many grants went, where it failed the
+        kind of failure, and where Feishu was not asked to void them, or not
+        without a failure, the sentence that tells the admin so. Never raises."""
+        tokens = UserTokens(app_id)
+        try:
+            before = await asyncio.to_thread(tokens.people)
+        except Exception:
+            before = {}  # what cannot be read is told below, where it is dropped
+        held = len(before) if open_id is None else int(open_id in before)
+        only_here = _GRANTS_ONLY_HERE
+        hub = hub_mod.running_hubs().get(app_id)
+        if hub is not None and not hub.unbound:
+            try:
+                if open_id is None:
+                    return await hub.docs.forget_all(), "", ""
+                return int(await hub.docs.forget(open_id)), "", ""
+            except Exception as exc:
+                # what this computer keeps goes all the same, below
+                logger.warning("taking document grants back failed", error=type(exc).__name__)
+                only_here = _GRANTS_FEISHU_UNKNOWN
+        try:
+            if open_id is None:
+                gone = len(await asyncio.to_thread(tokens.drop_all))
+            else:
+                gone = int(await asyncio.to_thread(tokens.drop, open_id) is not None)
+        except Exception as exc:
+            name = type(exc).__name__
+            logger.warning("forgetting document grants failed", error=name)
+            return 0, name, ""
+        # A hub that failed may have dropped them here before it did: they are gone
+        # now, and were held when this began.
+        return max(gone, held), "", only_here
 
     # ── the connection the page holds ──────────────────────────────
 
@@ -1202,12 +1313,13 @@ class FeishuBotUI(UIOwnerMixin):
             "allowed": [],
             "ignored": [],
             "name_scopes": [],
-            "store_unmentioned": False,
+            "store_unmentioned": True,
             # here already: the box must be right whatever else fails below
             "drawing": {
                 "enabled": drawing.load_settings().enabled,
                 "last_failure": None,
             },
+            "docs": {"enabled": clouddocs.load_settings().enabled, "people": [], "error": ""},
             "setup": {
                 "app_status": "unknown",
                 "message_seen": False,
@@ -1245,6 +1357,8 @@ class FeishuBotUI(UIOwnerMixin):
             state["setup"] = self._seen_setup = _setup_facts(self._seen_app, hub)
             if creds is not None:
                 state.update(self._people(creds.app_id, hub))
+                known = state["allowed"] + state["ignored"]
+                state["docs"].update(self._docs_people(creds.app_id, known))
             if hub is not None and not state["settings_error"]:
                 state["settings_error"] = hub.admit_error
         except Exception as exc:
@@ -1406,6 +1520,35 @@ class FeishuBotUI(UIOwnerMixin):
             "ignored": ignored,
             "store_unmentioned": data["store_unmentioned"],
         }
+
+    @staticmethod
+    def _docs_people(app_id: str, rows: list[dict]) -> dict:
+        """Who let the AI into their documents, and how far. Nothing of a token.
+        ``rows`` are the people the page knows, for their names. Never raises."""
+        try:
+            held = UserTokens(app_id).people()
+        except Exception as exc:
+            name = type(exc).__name__
+            logger.warning("document grants unreadable", error=name)
+            return {"people": [], "error": f"读不出谁授权过文档（{name}）。"}
+        known = {row["id"]: row for row in rows if row["type"] == "p2p"}
+        now = time.time()
+        people = [
+            {
+                "id": open_id,
+                "label": known.get(open_id, {}).get("label", ""),
+                "name": known.get(open_id, {}).get("name", ""),
+                "code": ChatStore.short_code(open_id),
+                "can_change": grant.covers(clouddocs.WRITE_SCOPES),
+                "since": grant.since,
+                # unused for a week, Feishu lets it run out: they agree anew then,
+                # and the program asks them to, by the same rule as this
+                "lapsed": ran_out(grant, now),
+            }
+            for open_id, grant in held.items()
+        ]
+        people.sort(key=lambda person: (person["since"], person["id"]))
+        return {"people": people, "error": ""}
 
     @staticmethod
     def _unreadable_settings(app_id: str) -> str:

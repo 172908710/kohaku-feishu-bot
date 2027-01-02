@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from kohaku_feishu import drawing
+from kohaku_feishu import clouddocs, drawing
 from tests import chat_env
 from tests.chat_env import say, until
 from tests.test_stop import Running
@@ -53,17 +53,25 @@ def test_mcp_is_only_where_the_guard_hides_the_local_servers():
     assert speaking == {"kohaku_feishu/plugins/guard.py"}
 
 
+TALKING = {"feishu_send", "feishu_history"}
+DOCS = {"feishu_docs_change", "feishu_docs_find", "feishu_docs_read"}
+
+
 @pytest.mark.parametrize(
-    ("drawing_on", "tools"),
+    ("drawing_on", "documents_on", "tools"),
     [
-        (None, {"feishu_send", "feishu_history", "feishu_draw"}),  # never set
-        (False, {"feishu_send", "feishu_history"}),
-        (True, {"feishu_send", "feishu_history", "feishu_draw"}),
+        (None, None, TALKING | {"feishu_draw"} | DOCS),  # never set
+        (False, None, TALKING | DOCS),
+        (None, False, TALKING | {"feishu_draw"}),
+        (False, False, TALKING),
+        (True, True, TALKING | {"feishu_draw"} | DOCS),
     ],
 )
-async def test_the_ai_is_offered_only_these(world, drawing_on, tools):
+async def test_the_ai_is_offered_only_these(world, drawing_on, documents_on, tools):
     if drawing_on is not None:
         drawing.save_settings(drawing.DrawingSettings(enabled=drawing_on))
+    if documents_on is not None:
+        clouddocs.save_settings(clouddocs.DocsSettings(enabled=documents_on))
     async with Running(world):
         await say(world, "你能做什么")
         await until(lambda: world.requests)

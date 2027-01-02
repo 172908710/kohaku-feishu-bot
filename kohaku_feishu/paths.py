@@ -60,6 +60,15 @@ def settings_path(app_id: str) -> Path:
     return config_subdir(ROOT_NAME, "settings") / f"{app_id}.json"
 
 
+def user_tokens_dir() -> Path:
+    """Return the folder of what people allowed in their own name: sealed, with its key.
+
+    Like ``message_seen_path`` this creates no folder (the settings page asks while
+    it reads its state); ``usertokens`` makes it when it first writes.
+    """
+    return config_dir() / ROOT_NAME / "user-tokens"
+
+
 def cache_dir(app_id: str | None = None) -> Path:
     """Return the media cache folder, or one app's subfolder for clearing.
 

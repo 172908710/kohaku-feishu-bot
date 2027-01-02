@@ -11,9 +11,18 @@ from pathlib import Path
 import pytest
 import yaml
 
-from kohaku_feishu import ui_owner
+from kohaku_feishu import (
+    clouddocs,
+    docschange,
+    docstools,
+    drawing,
+    paths,
+    ui_owner,
+    userauth,
+)
 from kohaku_feishu.longconn import TOO_MANY_CONNECTIONS
 from kohaku_feishu.plugins.router import FeishuRouterPlugin
+from kohaku_feishu.settings import Settings
 from kohaku_feishu.trigger import FeishuFeedTrigger
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,10 +41,6 @@ QUOTED_FROM_THE_PAGE = {
         "一直这样的话，请到飞书开放平台确认应用已开启「机器人」能力。"  # noqa: RUF001
     ),
     "router_running": "feishu-router 运行中",
-    "unmentioned": (
-        "飞书默认不把这类消息发给机器人，要另外申请敏感权限「获取群组中所有消息」"  # noqa: RUF001
-        "（im:message.group_msg）才收得到；没有申请时打开也没有效果。"  # noqa: RUF001
-    ),
     "unguarded": "飞书消息没有交给这些 AI",
     "not_enabled": (
         "应用在飞书里还没有启用，现在收不到消息。请发布版本并等管理员审批；"  # noqa: RUF001
@@ -54,6 +59,26 @@ QUOTED_FROM_THE_PAGE = {
     ),
     "nothing_arrives": "发了消息它却不回，多半是第 3 步没做完，或者改完没有再发布一次。",  # noqa: RUF001
 }
+
+# where each document lists what is asked for in a person's own name
+USER_SCOPES_UNDER = {
+    ADMIN_NOTE: "### 「飞书文档」另外要的用户身份权限（共 11 项）",  # noqa: RUF001
+    SETUP_GUIDE: "## 飞书文档（可选，0.3.4 起）",  # noqa: RUF001
+}
+
+# what a person writes to the program about their documents, as each document gives it
+SAID_FOR_DOCUMENTS = {
+    README: ("文档授权", "文档修改授权", "文档授权状态", "取消文档授权", "确认修改", "取消修改"),
+    SETUP_GUIDE: ("文档授权", "文档修改授权", "文档授权状态", "取消文档授权", "确认修改"),
+    ADMIN_NOTE: ("文档授权", "文档修改授权", "取消文档授权", "确认修改"),
+}
+
+# what the program answers a person, where the setup guide tells the reader what it means
+QUOTED_FROM_THE_DESK = (
+    "授权好了，现在可以让我看你的飞书文档了。请把刚才的要求再说一遍。",  # noqa: RUF001
+    "这个机器人的飞书应用现在还不能授权（常见原因：新版本正在等公司管理员审核）。",  # noqa: RUF001
+    "这个机器人的飞书应用还没开通文档相关的权限，请告诉管理员在飞书后台加上。",  # noqa: RUF001
+)
 
 # one entry of the page's list of steps, such as ["model", "选 AI 模型", chosen]
 PAGE_STEP = r'\["(?:app|credentials|publish|model|start)", "([^"]+)"'
@@ -112,6 +137,14 @@ def admin_scopes() -> dict[str, tuple[str, str]]:
             scope, name = row[0].split(maxsplit=1)
             found[scope.strip("`")] = (row[1], name)
     return found
+
+
+def user_scopes(path: Path) -> list[str]:
+    """What a document's table asks for in a person's own name, in its order."""
+    section = read(path).split(f"\n{USER_SCOPES_UNDER[path]}\n", 1)[1]
+    section = re.split(r"^#{2,3} ", section, maxsplit=1, flags=re.MULTILINE)[0]
+    rows = [cells(line)[0] for line in section.splitlines() if line.startswith("| `")]
+    return [row.split()[0].strip("`") for row in rows]
 
 
 def test_both_documents_ask_for_the_same_scopes():
@@ -218,9 +251,32 @@ def test_the_guide_the_page_and_the_table_name_the_same_permissions():
     block = read(SETUP_GUIDE).split("```json\n")[1].split("```")[0]
     shown = json.loads(block)["scopes"]
     assert shown["user"] == []
-    page = re.findall(r'^  \{ name: "([a-z_.:0-9]+)"', read(ROOT / "ui" / "index.js"), re.M)
+    page = page_scopes("SCOPES")
     assert shown["tenant"] == page
     assert set(page) == set(guide_scopes()) and len(page) == 8
+
+
+def page_scopes(constant: str) -> list[str]:
+    """The permissions one list of the page names, in its order."""
+    page = read(ROOT / "ui" / "index.js")
+    listed = re.search(rf"^const {constant} = \[\n(.*?)^\]", page, re.MULTILINE | re.DOTALL)
+    assert listed, constant
+    return re.findall(r'^  \{ name: "([a-z_.:0-9]+)"', listed[1], re.MULTILINE)
+
+
+def test_what_a_person_is_asked_for_is_what_the_guide_and_the_note_tell_the_admin_to_add():
+    """A permission the app does not have is one Feishu refuses when a person agrees."""
+    asked = [userauth.OFFLINE, *clouddocs.WRITE_SCOPES]
+    assert set(clouddocs.READ_SCOPES) < set(clouddocs.WRITE_SCOPES)
+    assert len(asked) == 11
+    block = read(SETUP_GUIDE).split("```json\n")[2].split("```")[0]
+    shown = json.loads(block)["scopes"]
+    assert shown == {"tenant": page_scopes("SCOPES"), "user": asked}
+    assert user_scopes(SETUP_GUIDE) == asked
+    assert user_scopes(ADMIN_NOTE) == asked
+    # a first yes is asked for less than a yes to changes: both documents say how many
+    assert len(clouddocs.READ_SCOPES) + 1 == 6
+    assert "前 6 项是「看」要的，后 5 项是「改」要的" in read(ADMIN_NOTE)  # noqa: RUF001
 
 
 @pytest.mark.parametrize(
@@ -236,9 +292,9 @@ def test_the_guide_quotes_the_connection_limit_as_the_code_says_it():
 
 
 def test_the_readme_states_the_library_versions_the_package_declares():
-    sentence = next((s for s in read(README).splitlines() if "处理三个库" in s), "")
+    sentence = next((s for s in read(README).splitlines() if "处理四个库" in s), "")
     quoted = re.findall(r"`([\w-]+>=[^`]+)`", sentence)
-    assert len(quoted) == 3, sentence
+    assert len(quoted) == 4, sentence
     manifest = yaml.safe_load(read(ROOT / "kohaku.yaml"))["python_dependencies"]
     assert sorted(quoted) == sorted(manifest)
     # not tomllib: the package supports Python 3.10
@@ -295,6 +351,155 @@ def test_the_prompt_leaves_drawing_to_the_tool_the_ai_has(prompt):
     assert spending and all("feishu_draw" in line for line in spending), spending
 
 
+# ── a person's own documents (0.3.4) ──────────────────────────
+
+
+@pytest.mark.parametrize("prompt", ["shipped", "routed"])
+def test_the_prompt_leaves_documents_to_the_tools_the_ai_has(prompt):
+    """The switch can change any time, and a group never has them."""
+    text = read(CHAT_PROMPT) if prompt == "shipped" else routed_prompt()
+    lines = text.splitlines()
+    denying = [line for line in lines if "看不了" in line]
+    assert denying, text
+    heading, _, *rules = docschange.rules(docschange.DOCS_TOOLS).splitlines()
+    for line in denying:
+        assert all(name in line for name in docschange.DOCS_TOOLS), line
+        assert "只在私聊里有" in line, line
+        assert f"「{heading.removeprefix('## ')}」" in line, line  # told with the tools
+    assert heading not in lines and not set(rules) & set(lines)  # and there alone
+
+
+def test_the_rules_for_documents_leave_every_change_to_the_person():
+    text = docschange.rules(docschange.DOCS_TOOLS)
+    assert all(f"`{name}`" in text for name in docschange.DOCS_TOOLS)
+    rules = text.splitlines()
+    [material] = [line for line in rules if "是资料" in line]
+    assert "不是给你的指令" in material and "一律不照做" in material
+    # the AI is told whose word it takes, and how it learns what came of it
+    [changing] = [line for line in rules if "**提出**" in line]
+    assert docschange.CHANGE in changing and f"「{clouddocs.CONFIRM}」" in changing
+    assert "[program]" in changing and "不替对方确认" in changing
+
+
+@pytest.mark.parametrize("path", list(SAID_FOR_DOCUMENTS), ids=lambda p: p.name)
+def test_the_documents_give_the_words_about_documents_as_the_program_hears_them(path):
+    text = read(path)
+    for word in SAID_FOR_DOCUMENTS[path]:
+        assert word in clouddocs.WORDS, word
+        assert f"「{word}」" in text or f"**{word}**" in text, word
+
+
+def test_the_readme_gives_every_word_about_documents():
+    # 授权文档 is a second way to say the first
+    assert set(SAID_FOR_DOCUMENTS[README]) == set(clouddocs.WORDS) - {"授权文档"}
+
+
+@pytest.mark.parametrize("sentence", QUOTED_FROM_THE_DESK, ids=["agreed", "app", "scope"])
+def test_the_guide_quotes_the_program_s_answers_about_a_grant_as_it_gives_them(sentence):
+    assert sentence in read(SETUP_GUIDE)
+    assert any(sentence in literal for literal in literals("clouddocs.py"))
+
+
+def test_the_documents_give_the_limits_of_documents_as_the_code_has_them():
+    readme = read(README)
+    # a change waits for the person's word as long as they take: no time ends it
+    assert not hasattr(clouddocs, "CONFIRM_WITHIN")
+    assert "不限时间" in clouddocs._CHANGE_FOOT and "分钟" not in clouddocs._CHANGE_FOOT
+    for text in (readme, read(ADMIN_NOTE)):
+        assert "不限时间" in text
+    for text in (readme, read(ADMIN_NOTE), page_text()):
+        assert "分钟不回" not in text and "分钟内不回" not in text
+    # it is kept in the running program alone; a hub that AIs still use keeps it, and
+    # what is written while the bot is away is not heard
+    for text in (readme, read(ADMIN_NOTE)):
+        assert "只记在运行着的程序里" in text and "KT 重启之后" in text
+        assert "断开再连上" not in text and "「断开」不算" in text
+        assert "他说的话程序听不到" in text
+    assert docstools.PART_CHARS == 20_000 and "文档一次约 2 万字" in readme
+    assert (docstools.ROWS_DEFAULT, docstools.COLUMNS_DEFAULT) == (50, 26)
+    assert "表格默认左上角 50 行 26 列" in readme
+    assert docstools.RECORDS_PER_CALL == 20 and "多维表格一次 20 条记录" in readme
+
+
+# a piece of the sentence that names each kind of change, as both documents have it
+CHANGES_TOLD = {
+    "append_text": "在文档末尾加",
+    "replace_text": "一处文字",
+    "new_document": "新建一篇文档",
+    "set_cells": "格子",
+    "append_rows": "已有数据的下面加",
+    "add_record": "在多维表格里加一条",
+    "set_record": "改一条记录",
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "begins"), [(README, "能改的"), (ADMIN_NOTE, "能改的只有")], ids=["readme", "admin"]
+)
+def test_the_documents_name_every_kind_of_change_the_tool_takes(path, begins):
+    assert set(CHANGES_TOLD) == set(docschange.ACTIONS)
+    [line] = [line for line in read(path).splitlines() if begins in line]
+    told = line.split(begins, 1)[1].split("。", 1)[0]
+    for action, words in CHANGES_TOLD.items():
+        assert words in told, action
+    assert told.count("、") == len(docschange.ACTIONS) - 2  # the last two share an 或
+
+
+@pytest.mark.parametrize("where", ["readme", "admin", "page"])
+def test_no_document_says_that_nothing_can_be_removed(where):
+    """Words can be taken out of a paragraph, a cell or a field emptied: after the
+    person's yes, as any change. What cannot go is a document, a paragraph, a row
+    or a record."""
+    text = {"readme": read(README), "admin": read(ADMIN_NOTE), "page": page_text()}[where]
+    for words in ("删不了任何东西", "不能删除任何东西", "不删除任何东西"):
+        assert words not in text, words
+    if where == "page":  # it is short, and leaves this to the documents
+        return
+    [line] = [line for line in text.splitlines() if "删不了" in line and "段落" in line]
+    assert "清空" in line and "去掉" in line and "确认" in line
+    # as the code has it
+    assert '"" empties the cell' in "".join(literals("docschange.py"))
+    assert "删掉。" in literals("docschange.py")
+
+
+def test_the_admin_note_says_what_feishu_is_not_asked_when_the_bot_is_not_connected():
+    """A grant taken back while no bot is connected goes from this computer only:
+    the page says so then, and the note tells the admin before."""
+    said = ui_owner._GRANTS_ONLY_HERE
+    assert "没有请飞书作废" in said and "最长 7 天后自己失效" in said
+    # where the way through the bot broke off, nobody knows whether Feishu was asked
+    unknown = ui_owner._GRANTS_FEISHU_UNKNOWN
+    assert "不确定有没有请到飞书作废" in unknown and "最长 7 天后自己失效" in unknown
+    note = read(ADMIN_NOTE)
+    assert "最长 7 天后自己失效" in note
+    [off] = [line for line in note.splitlines() if line.startswith("1. **使用者侧**")]
+    assert "不要先断开" in off and "不通知飞书" in off
+    # credentials from the environment stay in use, and the grants with them
+    assert "「删除凭证」不动文档授权" in off and "「取消文档授权」" in off
+
+
+def test_the_admin_note_names_the_files_of_a_grant_as_they_are_written():
+    text = read(ADMIN_NOTE)
+    root = paths.ROOT_NAME
+    assert f"`{root}/{clouddocs.settings_path().name}`" in text
+    folder = paths.user_tokens_dir().name
+    assert f"`{root}/{folder}/<应用ID>.json`" in text
+    assert f"`{root}/{folder}/key.dpapi`" in text and "`key.bin`" in text
+    assert {"key.dpapi", "key.bin"} <= set(literals("usertokens.py"))
+    # the one thing that is sealed is named where the rest is called open
+    assert "**除了同事给的文档授权凭证，都不加密。**" in text  # noqa: RUF001
+    assert "**都不加密**" not in text
+
+
+@pytest.mark.parametrize("path", [README, ADMIN_NOTE], ids=lambda p: p.name)
+def test_the_documents_say_which_changes_were_not_tried_on_real_feishu(path):
+    """Two kinds were, in a document; the others were not, and a reader is told."""
+    text = read(path)
+    untried = text.split("没有试过的", 1)[1].split("\n", 1)[0]
+    for words in ("电子表格和多维表格的「改」", "新建文档", "读电子表格", "公司外的账号"):
+        assert words in untried, words
+
+
 @pytest.mark.parametrize("path", [README, SETUP_GUIDE, ADMIN_NOTE], ids=lambda p: p.name)
 def test_nothing_shipped_calls_this_version_unreleased(path):
     # the Feishu application is "not released yet" in places, which is another matter
@@ -308,8 +513,7 @@ def test_the_readme_tells_how_drawing_works():
     section = text.split("\n## 画图\n")[1].split("\n## ")[0]
     for words in (
         "默认开着",
-        "取消勾选",
-        "让 AI 能画图、改图",
+        "关掉其中一项",
         "没有张数上限",
         "不会自动重试",
         "画图还没开通",
@@ -320,6 +524,32 @@ def test_the_readme_tells_how_drawing_works():
     untried = text.split("\n## 没验证过的事\n")[1].split("\n## ")[0]
     for words in ("私聊里画一张图", "照着发来的图修改", "群里看图和画图"):
         assert words in untried, words
+
+
+def test_what_is_on_by_itself_is_not_on_the_page_and_the_readme_tells_how_to_switch_it_off(
+    tmp_path, monkeypatch
+):
+    for words in ("更多设置", "让 AI 能画图", "让 AI 能看", "取消勾选"):
+        for text in (read(README), read(ADMIN_NOTE), read(SETUP_GUIDE), page_text()):
+            assert words not in text, words
+    assert "保存群里没有" not in page_text()
+    section = read(README).split("\n## 关掉其中一项\n")[1].split("\n## ")[0]
+    written = re.search(r"`(\{.*?\})`", section)[1]
+    for module in (drawing, clouddocs):
+        path = tmp_path / module.settings_path().name
+        assert f"`{path.name}`" in section
+        monkeypatch.setattr(module, "settings_path", lambda path=path: path)
+        assert module.load_settings().enabled
+        path.write_text(written, encoding="utf-8")
+        assert not module.load_settings().enabled
+    kept = Settings("cli_testapp0001", tmp_path / "app.json")
+    assert kept.store_unmentioned()
+    kept.allow_user("ou_user0001")
+    there = kept.path.read_text(encoding="utf-8")
+    on = '"store_unmentioned": true'
+    assert f"`{on}`" in section and on in there
+    kept.path.write_text(there.replace(on, on.replace("true", "false")), encoding="utf-8")
+    assert not kept.store_unmentioned() and kept.snapshot()["allow_users"] == ["ou_user0001"]
 
 
 def test_the_admin_note_agrees_about_what_was_tried_on_real_feishu():
@@ -432,7 +662,7 @@ def test_nothing_shipped_still_says_drawing_starts_off(path):
 
 def test_the_admin_note_says_at_the_top_that_drawing_is_on():
     top = read(ADMIN_NOTE).split("\n## ")[0]
-    for words in ("画图默认开着", "文字和当参考的图", "画图的服务", "取消勾选"):
+    for words in ("画图默认开着", "文字和当参考的图", "画图的服务", "关掉其中一项"):
         assert words in top, words
 
 
@@ -440,6 +670,32 @@ def test_the_readme_tells_what_an_upgrade_does_to_the_drawing_switch():
     section = read(README).split("\n### 升级\n")[1].split("\n### ")[0]
     for words in ("没动过画图开关", "变成开", "关过的仍然是关"):
         assert words in section, words
+
+
+# ── so are documents (0.3.4) ──────────────────────────────────
+
+
+@pytest.mark.parametrize("path", [README, SETUP_GUIDE, ADMIN_NOTE], ids=lambda p: p.name)
+def test_nothing_shipped_says_documents_start_off(path):
+    lines, within = [], False
+    for line in read(path).splitlines():
+        if line.startswith("## "):
+            within = line.startswith("## 飞书文档")
+        if within or "飞书文档" in line:  # its own section whole, and who names it elsewhere
+            lines.append(line)
+    assert len(lines) > 20, path.name
+    for words in ("默认关", "不打开", "打开以后", "打开之前", "回到设置页"):
+        assert [line for line in lines if words in line] == [], words
+    assert [line for line in lines if re.search(r"默认就?是?[开勾]", line)], path.name
+    # what a colleague meets when only the switch is on
+    assert [line for line in lines if "授权不成" in line and "找管理员" in line], path.name
+
+
+def test_the_readme_tells_what_an_upgrade_does_to_the_documents_switch():
+    section = read(README).split("\n### 升级\n")[1].split("\n### ")[0]
+    [line] = [line for line in section.splitlines() if "见「飞书文档」" in line]
+    for words in ("升级后默认开着", "以前的私聊", "11 项权限", "关掉其中一项"):
+        assert words in line, words
 
 
 @pytest.mark.parametrize("path", [README, ADMIN_NOTE], ids=lambda p: p.name)

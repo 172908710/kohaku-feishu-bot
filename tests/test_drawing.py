@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from kohakuterrarium.builtins.kt_ui.spec import validate_spec
+from kohakuterrarium.llm.codex.image import client as kt_images
 from kohakuterrarium.llm.codex.image.client import IMAGE_MODEL, CodexImageClient
 from kohakuterrarium.modules.tool.base import ExecutionMode
 from PIL import Image, UnidentifiedImageError
@@ -431,6 +432,15 @@ async def test_five_at_most(tmp_path, monkeypatch, server):
     turn.askers.seen = {1}
     assert not (await turn.draw(based_on="sent")).error
     assert server.references() == [data_url(c) for c in colours[-5:]]
+
+
+def test_no_more_references_than_kt_s_client_takes_for_one_edit():
+    """With more, KT's client refuses before it sends, and the person would be told
+    of a service that may have charged them."""
+    most = getattr(kt_images, "MAX_EDIT_IMAGES", None)
+    if most is None:  # a KT that names it otherwise: the test above still sends five
+        pytest.skip("this KT does not say how many it takes")
+    assert drawing.MAX_REFERENCES <= most
 
 
 async def test_nothing_was_sent(tmp_path, monkeypatch, server):
@@ -932,16 +942,22 @@ class Registry:
         return self.tools.get(name)
 
 
+def brought(guard) -> FeishuDrawTool:
+    """The drawing tool among those the guard brings."""
+    (tool,) = (t for t in guard.contribute_tools() if t.tool_name == "feishu_draw")
+    return tool
+
+
 def shown(guard) -> set[str]:
     registry = Registry("feishu_send", "feishu_history", "image_gen", "grok_image_gen", "bash")
-    tool = guard.contribute_tools()[-1]
+    tool = brought(guard)
     registry.tools[tool.tool_name] = tool
     return set(guard.get_tool_visibility(SimpleNamespace(registry=registry)).allowed_tools)
 
 
 async def test_the_guard_shows_and_runs_it_only_while_switched_on():
     guard = FeishuGuardPlugin()
-    tool = guard.contribute_tools()[-1]
+    tool = brought(guard)
     assert isinstance(tool, FeishuDrawTool)
     assert "feishu_draw" in shown(guard)
     await guard.pre_tool_execute({}, tool_name="feishu_draw", tool=tool)

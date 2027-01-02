@@ -38,7 +38,7 @@ from uuid import uuid4
 
 from kohakuterrarium.utils.logging import get_logger
 
-from . import control
+from . import clouddocs, control
 from .api import FeishuApi
 from .credentials import (
     Credentials,
@@ -141,7 +141,7 @@ class SendResult:
     """Outcome of one send: sent flag, Feishu message id, failure category.
 
     ``category`` is one of "" (success), "not_allowed", "unknown_chat",
-    "bad_reply_target", "unbound", or the API error's own category
+    "bad_reply_target", "unbound", "change_waiting", or the API error's own category
     (rate_limited / network / no_scope / not_in_chat / recalled /
     not_available / bad_credentials / other). ``reason`` never echoes a
     server message; it is a short, display-safe sentence.
@@ -237,6 +237,9 @@ class FeishuHub:
         self._dropped_count = 0
         self._admit_error = ""  # why someone new could not be put on the list
         self._commands: set[asyncio.Task] = set()  # 停 and 新对话 being carried out
+        # people's own access to their documents: asked for, renewed, taken back
+        self.docs = clouddocs.Desk(self)
+        self._send_gates: dict[str, asyncio.Lock] = {}  # see send_gate
 
     # ── identity ────────────────────────────────────────────────────
 
@@ -498,6 +501,8 @@ class FeishuHub:
         for job in jobs:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await job
+        with contextlib.suppress(Exception):
+            await self.docs.close()  # before the store: it may be telling somebody
         self.store.close()
         if self.lock is not None:
             self.lock.release()
@@ -702,6 +707,7 @@ class FeishuHub:
             if self.settings.last_error is not None:
                 self._notify("settings", "")  # unreadable: nobody gets through
             self._dropped_count += 1
+            self._wrote_unheard(record)
             return
         cid = self._conv_id(record)
         # Mention check BEFORE the allow list (controller round 3, finding 3):
@@ -735,22 +741,43 @@ class FeishuHub:
             allowed = self._admit(record)  # their first message, unless removed
         if not allowed:
             self._dropped_count += 1
+            self._wrote_unheard(record)
             return
-        # 停 and 新对话 are for the program, whatever is going on
-        word = control.command_of(record) if record["chat_type"] == "p2p" else ""
-        store_record = self._to_store_record(record, cid, direct=not word)
-        if word:
-            store_record["consumed"] = True  # for the program, not a message to the AI
-        self._remember_mention_names(cid, record)
-        seq = self.store.append(store_record)
+        # 停 and 新对话 are for the program, whatever is going on; so is what a
+        # person says about access to their documents
+        word = ""
+        if record["chat_type"] == "p2p":
+            word = control.command_of(record) or self.docs.word_of(record)
+        # a yes to a change is the next thing a person writes, or it is none
+        other = record["chat_type"] == "p2p" and word not in (clouddocs.CONFIRM, clouddocs.CANCEL)
+        try:
+            store_record = self._to_store_record(record, cid, direct=not word)
+            if word:
+                store_record["consumed"] = True  # for the program, not a message to the AI
+            self._remember_mention_names(cid, record)
+            seq = self.store.append(store_record)
+        except Exception:
+            if other:
+                self.docs.said_else(cid)  # written all the same, kept or not
+            raise
         if seq is None:
             return  # duplicate: 200, no notification
+        if other:
+            self.docs.said_else(cid)
         if word:
-            self._obey(cid, word, seq)
+            written = float(store_record.get("ts") or 0.0)
+            self._obey(cid, word, seq, written, clouddocs.quoted_by(record))
         self._stored_count += 1
         self._wake_feeds(cid)
         self._notify("message", cid)
         self._ask_names(record, cid)
+
+    def _wrote_unheard(self, record: dict) -> None:
+        """A private message that is not taken in was written all the same: a change
+        that waited for this person's yes is off. Nobody tells them now, as nobody
+        answers them: they are told when next they are heard. Never raises."""
+        if record["chat_type"] == "p2p":
+            self.docs.said_else(self._conv_id(record), told=False)
 
     def _ask_names(self, record: dict, cid: str) -> None:
         """Have the sender's or the group's name looked up. Never raises: the
@@ -765,8 +792,15 @@ class FeishuHub:
         except Exception as exc:  # no name or id in the log, only the kind
             logger.warning("name lookup not started", error=type(exc).__name__)
 
-    def _obey(self, cid: str, word: str, seq: int) -> None:
-        """Their 停 or 新对话, carried out in a task of its own."""
+    def _obey(
+        self, cid: str, word: str, seq: int, written: float = 0.0, quoted: str = ""
+    ) -> None:
+        """Their 停 or 新对话, carried out in a task of its own. ``written`` is
+        Feishu's time of the message, ``quoted`` the message it is a reply to."""
+        if word in clouddocs.WORDS.values():
+            # the desk keeps its own tasks
+            self.docs.obey(cid, word, written=written, quoted=quoted)
+            return
         task = asyncio.create_task(control.obey(self, cid, word, seq))
         self._commands.add(task)
         task.add_done_callback(self._commands.discard)
@@ -991,7 +1025,41 @@ class FeishuHub:
         back to one plain, unquoted send. ``display`` is the human-readable
         text recorded locally (defaults to ``content``). ``program`` marks a
         message of this package itself, which is not the AI's words.
+
+        While a change to a person's documents waits for their yes, nothing
+        that is not the program's goes into their chat: see ``send_gate``.
         """
+        if program:
+            return await self._send(cid, msg_type, content, reply_to, display, True)
+        held = SendResult(False, reason=clouddocs.HELD, category="change_waiting")
+        if self.docs.holds(cid):
+            return held
+        async with self.send_gate(cid):
+            if self.docs.holds(cid):  # a notice went out while this one stood in line
+                return held
+            return await self._send(cid, msg_type, content, reply_to, display, False)
+
+    def send_gate(self, cid: str) -> asyncio.Lock:
+        """Held while something of an AI goes out to this chat.
+
+        The notice of a change is sent with it held too, after the desk has shut
+        the chat to AIs. So whatever an AI was sending is out before the notice,
+        and nothing of an AI's comes between the notice and the person's answer.
+        """
+        gate = self._send_gates.get(cid)
+        if gate is None:
+            gate = self._send_gates[cid] = asyncio.Lock()
+        return gate
+
+    async def _send(
+        self,
+        cid: str,
+        msg_type: str,
+        content: str,
+        reply_to: str | None,
+        display: str | None,
+        program: bool,
+    ) -> SendResult:
         if self.unbound:
             return SendResult(False, reason="hub is unbound", category="unbound")
         target = self._lookup_send_target(cid)

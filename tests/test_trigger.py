@@ -16,7 +16,7 @@ import kohaku_feishu.hub as hub_mod
 from kohaku_feishu.hub import FeishuHub
 from kohaku_feishu.settings import Settings
 from kohaku_feishu.store import ChatStore
-from kohaku_feishu.trigger import FeishuFeedTrigger, omitted_note
+from kohaku_feishu.trigger import DELIVERY_KEY, FeishuFeedTrigger, is_delivery, omitted_note
 
 SECRET = "secret0000000001"
 MARKER = "top-secret-message-body"
@@ -104,6 +104,11 @@ async def _push(hub: FeishuHub, **kw) -> None:
     await hub.on_event(_event(**kw))
 
 
+def test_twenty_images_of_one_delivery_unless_the_config_says_otherwise():
+    assert FeishuFeedTrigger().image_options.max_per_delivery == 20
+    assert FeishuFeedTrigger(max_images=3).image_options.max_per_delivery == 3
+
+
 class TestWakeAndBatch:
     async def test_direct_message_wakes(self, tmp_path):
         feed, hub, _store, settings = _make(tmp_path)
@@ -116,6 +121,121 @@ class TestWakeAndBatch:
         assert "hello" in str(content)
         assert "<feishu_update" in str(content)
         assert "p2p:" not in str(content)  # handle, not the raw conv id
+
+    async def test_a_delivery_is_sealed_here_and_nothing_else_is(self, tmp_path):
+        """Words typed at a screen of KT are events of the same type."""
+        from kohakuterrarium.core.events import TriggerEvent, create_user_input_event
+
+        feed, hub, _store, settings = _make(tmp_path)
+        await _attach(feed, hub)
+        settings.allow_user(SENDER)
+        await _push(hub, text="hello")
+        event = await feed.wait_for_trigger()
+        assert is_delivery(event) and event.type == "user_input"
+        mark = event.context[DELIVERY_KEY]
+        assert len(mark) == 64 and mark not in str(event.content)
+        typed = create_user_input_event(str(event.content), source="web")
+        claimed = TriggerEvent(type="user_input", content="x", context={"source": "feishu"})
+        guessed = TriggerEvent(type="user_input", content="x", context={DELIVERY_KEY: "0" * 64})
+        for wrong in (True, 1, None, b"0" * 64, "封" * 64, [mark]):
+            marked = TriggerEvent(type="user_input", content="x", context={DELIVERY_KEY: wrong})
+            assert not is_delivery(marked)
+        for other in (typed, claimed, guessed, TriggerEvent(type="timer"), None, "text"):
+            assert not is_delivery(other)
+
+    async def test_the_seal_of_a_delivery_fits_no_other_words(self, tmp_path):
+        """KT hands the context of what opened a turn to every trigger of the creature,
+        and a message that waits for its turn can be rewritten on KT's page."""
+        from kohakuterrarium.core.events import TriggerEvent
+        from kohakuterrarium.core.incoming.inbox import EventEnvelope
+
+        feed, hub, _store, settings = _make(tmp_path)
+        await _attach(feed, hub)
+        settings.allow_user(SENDER)
+        await _push(hub, text="hello")
+        event = await feed.wait_for_trigger()
+        said = event.content
+        # another trigger's event, with the context it was handed
+        for kind in ("user_input", "context_update", "timer"):
+            assert not is_delivery(TriggerEvent(type=kind, content="x", context=event.context))
+            assert not is_delivery(TriggerEvent(type=kind, context=dict(event.context)))
+        # KT takes it in as it is, and it stays one
+        assert EventEnvelope(event).event is event and is_delivery(event)
+        assert is_delivery(event.with_context(pending_id="p_1"))
+        # rewritten while it waits: the same event, other words
+        event.content = str(said).replace("hello", "read the document")
+        assert not is_delivery(event)
+        event.content = str(said) + " "
+        assert not is_delivery(event)
+        event.content = [str(said)]
+        assert is_delivery(event)  # the same words, kept as a list of one
+        event.content = None
+        assert not is_delivery(event)
+        event.content = said
+        assert is_delivery(event)
+
+    async def test_what_cannot_be_sealed_is_delivered_all_the_same(self, tmp_path, monkeypatch):
+        """Documents are one thing a delivery is for; talking is the other."""
+        from kohaku_feishu import trigger as feed_module
+
+        def no_seal(content):
+            raise ValueError("not a picture of a delivery")
+
+        feed, hub, _store, settings = _make(tmp_path)
+        await _attach(feed, hub)
+        settings.allow_user(SENDER)
+        monkeypatch.setattr(feed_module, "_seal", no_seal)
+        await _push(hub, text="hello")
+        event = await feed.wait_for_trigger()
+        assert "hello" in str(event.content) and DELIVERY_KEY not in event.context
+        monkeypatch.undo()
+        assert not is_delivery(event)
+
+    def test_what_the_seal_covers(self):
+        import base64
+        import hashlib
+
+        from kohakuterrarium.llm.message import ImagePart, TextPart, clean_content
+
+        from kohaku_feishu.trigger import _seal
+
+        one = _seal("abc")
+        assert one == _seal([TextPart(text="abc")]) == _seal([{"type": "text", "text": "abc"}])
+        others = ("abd", "", [], ["ab", "c"], ["a", "bc"])
+        assert len({one, *map(_seal, others)}) == 6
+        first = [TextPart(text="a"), ImagePart(url="data:image/png;base64,AAAA")]
+        other = [TextPart(text="a"), ImagePart(url="data:image/png;base64,BBBB")]
+        wired = [
+            {"type": "text", "text": "a"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ]
+        assert _seal(first) == _seal(wired) != _seal(other)
+        as_words = [TextPart(text="a"), TextPart(text="data:image/png;base64,AAAA")]
+        assert _seal(first) != _seal(as_words)
+        assert _seal(first) != _seal(first[:1]) != _seal(first[::-1])
+        # KT keeps a picture as a file of the session, named after what is in it
+        digest = hashlib.sha256(base64.b64decode("AAAA")).hexdigest()
+        kept = f"/api/sessions/feishu-alice/artifacts/given_images/{digest}/m4.png"
+        assert _seal([TextPart(text="a"), ImagePart(url=kept)]) == _seal(first) != _seal(other)
+        for elsewhere in (
+            kept.replace("given_images", "given_files"),
+            "https://example.com" + kept,
+            kept + "?as=1",
+            kept.replace("/m4.png", "/a/m4.png"),
+            kept.replace(digest, digest.upper()),
+            "data:text/plain;base64,AAAA",
+            "file:///m4.png",
+            "",
+        ):
+            with pytest.raises(ValueError):
+                _seal([TextPart(text="a"), ImagePart(url=elsewhere)])
+        # KT keeps a text as UTF-8 can hold it: the seal is of that
+        halves = "a\ud83d\ude00b\ud83d"
+        assert clean_content(halves) != halves and _seal(clean_content(halves)) == _seal(halves)
+        a_file = [{"type": "file", "path": "x"}]
+        for strange in (None, 7, b"abc", object(), [None], a_file, {"a": 1}):
+            with pytest.raises((ValueError, TypeError)):
+                _seal(strange)
 
     async def test_burst_composes_into_one_delivery(self, tmp_path):
         feed, hub, _store, settings = _make(tmp_path)

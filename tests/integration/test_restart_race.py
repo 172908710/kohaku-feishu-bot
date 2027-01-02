@@ -36,6 +36,7 @@ GROUP = "oc_group000001"
 ONE = [f"p2p:{ALICE}"]
 SEVERAL = [f"p2p:{ALICE}", f"p2p:{BOB}", f"group:{GROUP}"]
 TOOLS = {"feishu_send", "feishu_history", "feishu_draw"}
+DOCS = {"feishu_docs_change", "feishu_docs_find", "feishu_docs_read"}
 # how long the order under test is given to happen before the held side goes on
 HEAD_START = 4.0
 
@@ -361,10 +362,12 @@ async def restarting(server: Server, order) -> None:
         for cid in chats:
             for when in ("停机前", "停机中", "启动中", "之后"):
                 assert handled(world, f"{when}-{cid}") == 1, f"{when}-{cid}"
-        # the restored AI is offered the chat tools and nothing else
-        assert all(r["tools"] == TOOLS for r in world.requests), [
-            r["tools"] for r in world.requests if r["tools"] != TOOLS
-        ]
+        # the restored AI is offered the chat tools and nothing else; documents are for
+        # a private chat, never for a group
+        for request in world.requests:
+            (cid,) = [c for c in chats if f"停机前-{c}" in str(request["messages"])]
+            offered = TOOLS if cid.startswith("group:") else TOOLS | DOCS
+            assert request["tools"] == offered, cid
         await server.shutdown()
 
         # and the next restart brings back what it heard in this one

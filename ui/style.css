@@ -23,9 +23,6 @@
   font-size: var(--kt-fs-emphasis);
   font-weight: 600;
 }
-summary.fs-title {
-  cursor: pointer;
-}
 .fs-row {
   display: flex;
   flex-wrap: wrap;
@@ -75,8 +72,7 @@ summary.fs-title {
   border-radius: 6px;
   font: inherit;
 }
-/* the remark box: room for its 40 characters, still shrinks in a narrow pane */
-.fs-item .fs-input {
+.fs-select {
   flex: 1 1 12rem;
   max-width: min(24rem, 100%);
 }
@@ -155,6 +151,61 @@ html.dark .fs-state.fs-ok {
 .fs-item > .fs-row + .fs-row {
   margin-top: 0.35rem;
 }
+/* who uses the bot: small pieces side by side, as many in a line as fit. One
+   size for names of two and three characters, longer ones take what they need */
+.fs-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.fs-tile {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  min-width: 4.6rem;
+  max-width: min(12rem, 100%);
+  padding: 0 0 0 0.35rem;
+  background: var(--color-surface-alt);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+}
+.fs-tile > .fs-tag,
+.fs-tile > code {
+  flex: none;
+  font-size: var(--kt-fs-caption);
+}
+.fs-tile-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fs-tile-x {
+  flex: none;
+  width: 1.35rem;
+  height: 1.5rem;
+  margin-left: auto;
+  padding: 0;
+  color: color-mix(in srgb, var(--color-text) 72%, var(--color-surface));
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.fs-tile-x:hover:not(:disabled),
+.fs-tile-x:focus-visible {
+  color: #fff;
+  background: var(--kt-color-coral-shadow, #8b3a3a);
+}
+.fs-tile-x:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .fs-confirm {
   display: flex;
   flex-direction: column;
@@ -184,17 +235,21 @@ html.dark .fs-state.fs-ok {
   margin-top: 0.35rem;
   padding-left: 1.25rem;
 }
-.fs-step-body ul {
+.fs-step-body ul,
+.fs-list,
+.fs-list ul {
   margin: 0;
   padding-left: 1.25rem;
   list-style: disc;
 }
 /* its triangle is mark enough */
-.fs-step-body .fs-folded {
+.fs-step-body .fs-folded,
+.fs-list .fs-folded {
   list-style: none;
 }
 /* the browser's own link blue is lost on a dark background */
-.fs-step-body a {
+.fs-step-body a,
+.fs-list a {
   color: inherit;
   text-decoration: underline;
 }

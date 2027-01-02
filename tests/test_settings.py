@@ -147,7 +147,7 @@ class TestFailClosed:
         path = tmp_path / f"{APP}.json"
         path.write_text("{corrupt", encoding="utf-8")
         s = Settings(APP, path)
-        assert s.store_unmentioned() is False  # default, fail-closed
+        assert s.store_unmentioned() is False  # not the default: fail-closed
         assert s.last_error is not None
 
 
@@ -312,19 +312,21 @@ class TestLabels:
 
 
 class TestToggle:
-    def test_store_unmentioned_default_false_and_roundtrip(self, tmp_path):
+    def test_store_unmentioned_is_on_until_switched_off(self, tmp_path):
         s = Settings(APP, tmp_path / f"{APP}.json")
-        assert s.store_unmentioned() is False
-        s.set_store_unmentioned(True)
         assert s.store_unmentioned() is True
         s.set_store_unmentioned(False)
         assert s.store_unmentioned() is False
+        s.allow_user("ou_user0001")  # what an earlier version left off stays off
+        assert Settings(APP, s.path).store_unmentioned() is False
+        s.set_store_unmentioned(True)
+        assert s.store_unmentioned() is True
 
     def test_idempotent_writes_do_not_rewrite_file(self, tmp_path):
         s = Settings(APP, tmp_path / f"{APP}.json")
-        s.set_store_unmentioned(True)
+        s.set_store_unmentioned(False)
         stamp = s.path.stat().st_mtime_ns
-        s.set_store_unmentioned(True)  # no change → no write
+        s.set_store_unmentioned(False)  # no change → no write
         s.allow_user("ou_user0001")
         s.allow_user("ou_user0001")  # no change → no write
         assert s.path.stat().st_mtime_ns != stamp  # only real changes touch disk

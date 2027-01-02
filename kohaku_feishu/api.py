@@ -142,6 +142,11 @@ class FeishuApi:
         self._pace_lock = asyncio.Lock()
         self._last_send: defaultdict[str, float] = defaultdict(float)
 
+    @property
+    def base_url(self) -> str:
+        """The open platform address this client talks to."""
+        return self._base_url
+
     # ------------------------------------------------------------------
     # token
     # ------------------------------------------------------------------

@@ -66,6 +66,8 @@ export function formatTime(seconds) {
 const REACH = "公司里能找到这个机器人的人都能用，会用掉模型的额度；想限制范围，到飞书后台改应用的「可用范围」。"
 const rowKey = (row) => `${row.type}:${row.id}`
 const kindName = (row) => (row.type === "group" ? "群" : "私聊")
+// a remark of an earlier version still says who it is when Feishu gave no name
+const nameOf = (row) => row.name || row.label || ""
 
 /** The sentence for a call that never reached our backend's own reply. */
 function failureText(error) {
@@ -159,15 +161,17 @@ export const SettingsSection = {
 
     const showScopes = ref(false) // to be copied by hand
 
-    async function copyScopes() {
+    async function copy(text, shown) {
       try {
-        await navigator.clipboard.writeText(SCOPES_TEXT) // absent on a plain-http page
+        await navigator.clipboard.writeText(text) // absent on a plain-http page
         notify("已复制，去飞书后台粘贴。", "success")
       } catch {
-        showScopes.value = true
+        shown.value = true
         notify("复制不了，请选中下面的文字手动复制。", "error")
       }
     }
+
+    const copyScopes = () => copy(SCOPES_TEXT, showScopes)
 
     /** Have the backend make feishu-router's folder; "" when that failed. */
     async function routerFolder() {
@@ -364,11 +368,13 @@ export const SettingsSection = {
     }
 
     // ── people and groups ──────────────────────────────────────────
-    const drafts = reactive({}) // label inputs the user has touched
+    /** Whether a tile needs its code: no name, or a name that another one has too. */
+    const needsCode = (row) =>
+      !nameOf(row) || state.value.allowed.filter((one) => nameOf(one) === nameOf(row)).length > 1
 
-    const draft = (row, saved) => drafts[rowKey(row)] ?? saved
-    const setDraft = (row, event) => (drafts[rowKey(row)] = event.target.value)
-    const dropDraft = (row) => delete drafts[rowKey(row)]
+    /** What a tile has no room for, shown while the mouse rests on it. */
+    const tileHint = (row) =>
+      `${nameOf(row)}\n${kindName(row)} ${row.code}，最近 ${formatTime(row.last_seen)}`.trim()
 
     /** How to have names shown, when a permission is all that is missing. */
     const nameHint = computed(() => {
@@ -381,21 +387,16 @@ export const SettingsSection = {
       return `想直接显示${kinds.join("和")}：到飞书后台的「权限管理」开通${open}，再重新发布一次，管理员审核通过后生效。`
     })
 
-    async function act(action, row, extra = {}) {
-      if (await run(action, { type: row.type, id: row.id, ...extra })) dropDraft(row)
-    }
-
-    function saveLabel(row) {
-      return act("set_label", row, { label: draft(row, row.label).trim() })
-    }
+    const act = (action, row) => run(action, { type: row.type, id: row.id })
 
     async function remove(row) {
-      const who = row.label || row.name
+      const who = nameOf(row)
       const target = who ? `「${who}」（${kindName(row)} ${row.code}）` : `${kindName(row)} ${row.code} `
+      const granted = row.type !== "group" && docsPeople.value.some((one) => one.id === row.id)
       const effect =
         row.type === "group"
           ? "只是这个群不回，也不保存这个群里的消息；群里的人私聊机器人照常。"
-          : "这个人在私聊和群里都得不到回复，也不保存他的消息。"
+          : `这个人在私聊和群里都得不到回复，也不保存他的消息。${granted ? "他的文档授权也一起取消。" : ""}`
       const agreed = await confirm(
         `把${target}移除？移除后立刻生效：${effect}要再回复，在「不回复的」里点恢复。`,
         "移除",
@@ -415,40 +416,20 @@ export const SettingsSection = {
       })
     })
 
-    // ── options ────────────────────────────────────────────────────
-    const storeDraft = ref(null) // what was clicked, until the reply is in
-
-    async function setStore(value) {
-      storeDraft.value = value
-      await run("set_store_unmentioned", { value })
-      storeDraft.value = null
-    }
-
-    const drawingDraft = ref(null) // what was clicked, until the reply is in
-
-    async function setDrawing(value) {
-      drawingDraft.value = value
-      await run("set_drawing", { value })
-      drawingDraft.value = null
-    }
-
-    const drawingFailure = computed(() => {
-      const failure = state.value?.drawing?.last_failure
-      if (!failure) return ""
-      const when = failure.at ? new Date(failure.at * 1000).toLocaleString("zh-CN", { hour12: false }) : ""
-      return `最近一次没画成${when ? `（${when}）` : ""}：${failure.reason}`
-    })
+    // who let the AI see their documents: told before a grant goes with them
+    const docsPeople = computed(() => state.value?.docs?.people || [])
 
     return {
       NewSessionDialog,
-      drawingDraft,
-      drawingFailure,
-      setDrawing,
+      docsPeople,
       SCOPES,
       SCOPES_TEXT,
       SCOPE_GROUPS,
       REACH,
       nameHint,
+      nameOf,
+      needsCode,
+      tileHint,
       about,
       act,
       allDone,
@@ -469,7 +450,6 @@ export const SettingsSection = {
       currentUsable,
       deleting,
       dialog,
-      draft,
       form,
       formatTime,
       kindName,
@@ -481,10 +461,7 @@ export const SettingsSection = {
       rowKey,
       run,
       saveConnect,
-      saveLabel,
       secretHint,
-      setDraft,
-      setStore,
       shelf,
       showScopes,
       startRouter,
@@ -493,7 +470,6 @@ export const SettingsSection = {
       stateClass,
       stepOpen,
       steps,
-      storeDraft,
       toggleCard,
       toggleStep,
       unanswered,
@@ -641,7 +617,7 @@ export const SettingsSection = {
           </form>
 
           <div v-if="deleting" class="fs-confirm" role="alertdialog" data-test="delete-box">
-            <p class="fs-text">删除应用 <code>{{ deleting.appId }}</code> 的凭证？删除后机器人不再收发消息。在用和不回复的名单、备注会保留。</p>
+            <p class="fs-text">删除应用 <code>{{ deleting.appId }}</code> 的凭证？删除后机器人不再收发消息。在用和不回复的名单会保留。<span v-if="docsPeople.length && !state.app.from_env" data-test="delete-docs">同事给的文档授权（{{ docsPeople.length }} 个人）会一起取消，以后要用得重新授权。</span></p>
             <label class="fs-check">
               <input v-model="deleting.clear" type="checkbox" data-test="delete-clear" />
               <span>同时清空聊天记录</span>
@@ -657,21 +633,16 @@ export const SettingsSection = {
           <h3 class="fs-title">在用的人和群（{{ state.allowed.length }}）</h3>
           <p class="fs-muted" data-test="reach">{{ REACH }}</p>
           <p v-if="!state.allowed.length" class="fs-muted">还没有人用过。有人给机器人发私聊，或在群里 @ 它，就会出现在这里。</p>
-          <p v-else-if="state.allowed.some((row) => !row.name)" class="fs-muted" data-test="who">不知道某一行是谁，就让对方现在再发一条消息，看哪一行的「最近」时间变了。</p>
+          <p v-else-if="state.allowed.some((row) => !nameOf(row))" class="fs-muted" data-test="who">不知道某个编号是谁，就让对方现在再发一条消息，再把鼠标停在方块上，看哪一个的「最近」时间变了。</p>
           <p v-if="nameHint" class="fs-muted" data-test="name-hint">{{ nameHint }}</p>
-          <div v-for="row in state.allowed" :key="rowKey(row)" class="fs-item" data-test="allowed-row">
-            <div class="fs-row">
-              <span class="fs-tag">{{ kindName(row) }}</span>
-              <strong v-if="row.name">{{ row.name }}</strong>
-              <code>{{ row.code }}</code>
-              <span class="fs-muted">最近 {{ formatTime(row.last_seen) }}</span>
-            </div>
-            <div class="fs-row">
-              <input type="text" class="fs-input" data-test="label" maxlength="40" placeholder="备注" :value="draft(row, row.label)" @input="setDraft(row, $event)" />
-              <button type="button" class="fs-btn" data-test="save-label" :disabled="busy || draft(row, row.label).trim() === row.label" @click="saveLabel(row)">保存备注</button>
-              <button type="button" class="fs-btn fs-danger" data-test="remove" :disabled="busy" @click="remove(row)">移除</button>
-            </div>
-          </div>
+          <ul v-if="state.allowed.length" class="fs-tiles">
+            <li v-for="row in state.allowed" :key="rowKey(row)" class="fs-tile" data-test="allowed-row" :title="tileHint(row)">
+              <span v-if="row.type === 'group'" class="fs-tag">群</span>
+              <span v-if="nameOf(row)" class="fs-tile-name">{{ nameOf(row) }}</span>
+              <code v-if="needsCode(row)">{{ row.code }}</code>
+              <button type="button" class="fs-tile-x" data-test="remove" title="移除" :aria-label="'移除 ' + nameOf(row) + ' ' + row.code" :disabled="busy" @click="remove(row)">×</button>
+            </li>
+          </ul>
         </section>
 
         <details class="fs-card" data-test="ignored">
@@ -680,35 +651,15 @@ export const SettingsSection = {
           <p v-if="!state.ignored.length" class="fs-muted">没有。</p>
           <div v-for="row in state.ignored" :key="rowKey(row)" class="fs-item fs-row" data-test="ignored-row">
             <span class="fs-tag">{{ kindName(row) }}</span>
-            <strong v-if="row.label || row.name">{{ row.label || row.name }}</strong>
+            <strong v-if="nameOf(row)">{{ nameOf(row) }}</strong>
             <code>{{ row.code }}</code>
             <button type="button" class="fs-btn" data-test="restore" :disabled="busy" @click="act('restore', row)">恢复</button>
           </div>
         </details>
 
-        <section class="fs-card" data-test="options">
-          <h3 class="fs-title">选项</h3>
-          <label class="fs-check">
-            <input type="checkbox" data-test="store-unmentioned" :checked="storeDraft ?? state.store_unmentioned" :disabled="busy || !state.app.app_id" @change="setStore($event.target.checked)" />
-            <span>保存群里没有 @ 机器人的消息</span>
-          </label>
-          <p class="fs-muted">打开后，群里没有 @ 机器人的消息也会保存在这台电脑上，在有人 @ 机器人时作为上文一起交给 AI。默认关闭。飞书默认不把这类消息发给机器人，要另外申请敏感权限「获取群组中所有消息」（im:message.group_msg）才收得到；没有申请时打开也没有效果。</p>
-          <p v-if="!state.app.app_id" class="fs-muted">填好凭证后才能改。</p>
-        </section>
-
-        <section class="fs-card" data-test="drawing">
-          <h3 class="fs-title">画图</h3>
-          <label class="fs-check">
-            <input type="checkbox" data-test="drawing-switch" :checked="drawingDraft ?? state.drawing.enabled" :disabled="busy" @change="setDrawing($event.target.checked)" />
-            <span>让 AI 能画图、改图</span>
-          </label>
-          <p class="fs-muted">默认打开。同事在飞书里说一声，AI 就会画，没有张数上限，会用掉中转站账号的额度；同事写的文字和当参考的图会发给画图的服务。不想让它画，就取消勾选。</p>
-          <p v-if="drawingFailure" class="fs-alert fs-alert-warn" data-test="drawing-failure">{{ drawingFailure }}</p>
-        </section>
-
         <section class="fs-card fs-danger-zone" data-test="history">
           <h3 class="fs-title">清空聊天记录</h3>
-          <p class="fs-muted">清掉这台电脑上为当前应用保存的聊天内容、群名和人名、下载过的图片和文件，清掉后不能恢复。不受影响的：在用和不回复的名单、备注，KohakuTerrarium 里 AI 的对话记录，以及飞书里的消息。</p>
+          <p class="fs-muted">清掉这台电脑上为当前应用保存的聊天内容、群名和人名、下载过的图片和文件，清掉后不能恢复。不受影响的：在用和不回复的名单，KohakuTerrarium 里 AI 的对话记录，以及飞书里的消息。</p>
           <div class="fs-row">
             <button type="button" class="fs-btn fs-danger" data-test="clear-history" :disabled="busy" @click="clearHistory">清空聊天记录</button>
           </div>

@@ -24,7 +24,12 @@ changes for the Feishu rules:
 """
 
 import asyncio
+import base64
 import contextlib
+import hashlib
+import hmac
+import re
+import secrets
 import time
 from dataclasses import dataclass
 from typing import Any, ClassVar
@@ -48,6 +53,71 @@ IDLE_POLL_S = 1.0
 # Retry cadence when the hub cannot start (lock held by another process,
 # credentials missing/bad): the feed stays alive and tries again.
 HUB_RETRY_S = 10.0
+# What the context of a delivery carries: a seal over what the delivery says,
+# made with a key that is new at every start and stays in this module. Words
+# typed at a screen of KT, a message of another creature and a timer are events
+# too. A value in the context alone would not tell a delivery from them: KT hands
+# the context of the event that opened a turn to every trigger of the creature,
+# and a message that waits for its turn can be rewritten on KT's page.
+DELIVERY_KEY = "feishu_delivery"
+_SEAL_KEY = secrets.token_bytes(32)
+# A picture as the feed hands it over, and as KT has it once it keeps it as a file
+# of the session: that file is named after the digest of the picture's bytes.
+_INLINE = re.compile(r"data:image/[\w.+-]+;base64,(.*)", re.DOTALL)
+_KEPT = re.compile(r"/api/sessions/[^/?#]+/artifacts/given_images/([0-9a-f]{64})/[^/?#]+")
+
+
+def _picture(url: str) -> str:
+    """What stands for a picture in the seal: the digest of its bytes."""
+    kept = _KEPT.fullmatch(url)
+    if kept:
+        return kept.group(1)
+    inline = _INLINE.fullmatch(url)
+    if inline:
+        return hashlib.sha256(base64.b64decode(inline.group(1), validate=False)).hexdigest()
+    raise ValueError("not a picture of a delivery")
+
+
+def _said(part: Any) -> tuple[str, str]:
+    """One part of a content as (kind, words); ``ValueError`` for what no feed makes."""
+    if isinstance(part, str):
+        return "text", part
+    get = part.get if isinstance(part, dict) else (lambda name: getattr(part, name, None))
+    kind = get("type")
+    if kind == "text" and isinstance(get("text"), str):
+        return "text", get("text")
+    if kind == "image_url":
+        url = get("url")
+        if url is None and isinstance(get("image_url"), dict):
+            url = get("image_url").get("url")
+        if isinstance(url, str):
+            return "image", _picture(url)
+    raise ValueError("not a part of a delivery")
+
+
+def _seal(content: Any) -> str:
+    """What only this program can say about ``content``: other words do not fit it."""
+    mac = hmac.new(_SEAL_KEY, digestmod=hashlib.sha256)
+    for part in content if isinstance(content, list) else [content]:
+        kind, words = _said(part)
+        # as KT keeps a text: halves of a character joined, a lone half marked
+        words = words.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+        raw = words.encode("utf-8")
+        mac.update(f"{kind} {len(raw)}\n".encode())
+        mac.update(raw)
+    return mac.hexdigest()
+
+
+def is_delivery(event: Any) -> bool:
+    """Whether a feed of this program made ``event`` and it still says the same."""
+    context = getattr(event, "context", None)
+    mark = context.get(DELIVERY_KEY) if isinstance(context, dict) else None
+    if not isinstance(mark, str):
+        return False
+    try:
+        return hmac.compare_digest(mark, _seal(getattr(event, "content", None)))
+    except (ValueError, TypeError):
+        return False
 
 
 def omitted_note(count: int) -> str:
@@ -109,7 +179,7 @@ class FeishuFeedTrigger(BaseTrigger):
         max_delivery: int = 100,
         images: bool = True,
         image_detail: str = "auto",
-        max_images: int = 8,
+        max_images: int = 20,
         image_timeout: float = 10.0,
         hold: bool = True,
         mid_turn: bool = True,
@@ -950,17 +1020,17 @@ class FeishuFeedTrigger(BaseTrigger):
         text = "\n\n".join(blocks)
         if markers:
             text += "\n" + "\n".join(markers)
-        event = TriggerEvent(
-            type="user_input",
-            content=combine(text, images),
-            context={
-                "source": "feishu",
-                "chats": [hub.store.handle(c) for c in delivered],
-                "message_count": len(shown),
-                "image_count": len(images),
-            },
-            stackable=True,
-        )
+        content = combine(text, images)
+        context = {
+            "source": "feishu",
+            "chats": [hub.store.handle(c) for c in delivered],
+            "message_count": len(shown),
+            "image_count": len(images),
+        }
+        # what cannot be sealed is delivered all the same, and opens no document
+        with contextlib.suppress(ValueError, TypeError):
+            context[DELIVERY_KEY] = _seal(content)
+        event = TriggerEvent(type="user_input", content=content, context=context, stackable=True)
         # ── commit: no await from here to the return ──
         woken = False
         for cid, messages in snapshot:
@@ -1058,4 +1128,4 @@ def feeds_of(agent: Any) -> list[FeishuFeedTrigger]:
     return [t for t in triggers if isinstance(t, FeishuFeedTrigger) and t.hub is not None]
 
 
-__all__ = ["FeishuError", "FeishuFeedTrigger", "feeds_of", "omitted_note"]
+__all__ = ["FeishuError", "FeishuFeedTrigger", "feeds_of", "is_delivery", "omitted_note"]

@@ -35,6 +35,9 @@ logger = get_logger("kohaku_feishu.media")
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 DEFAULT_TIMEOUT_S = 10.0
+# how many images of one delivery are fetched at once: as many as a delivery could
+# have before there could be twenty, so that each still gets the line it had
+DOWNLOADS_AT_ONCE = 8
 MAX_CACHED_FILES = 200
 MAX_CACHE_TOTAL_BYTES = 128 * 1024 * 1024
 # Sorted by magic bytes; Feishu images are jpeg/png/gif/webp/bmp.
@@ -79,8 +82,11 @@ class ImageOptions:
 
     enabled: bool = True
     detail: Literal["auto", "low", "high"] = "auto"
-    max_per_delivery: int = 8
+    max_per_delivery: int = 20
     max_bytes: int = MAX_IMAGE_BYTES
+    # all the images of one delivery together: what eight of the largest came
+    # to, before there could be twenty of them
+    max_total_bytes: int = 8 * MAX_IMAGE_BYTES
     timeout: float = DEFAULT_TIMEOUT_S
 
 
@@ -93,6 +99,8 @@ def _marker(category: str, tag: str = "") -> str:
         return f"[图片{label}:对方设置了禁止下载]"
     if category == "unsupported":
         return f"[图片{label}:格式不支持]"
+    if category == "too_much":
+        return f"[图片{label}:这批图加起来太大 这张没有读]"
     return f"[图片{label}:下载失败]"
 
 
@@ -243,7 +251,10 @@ async def images_for(
     ``options.timeout``. Every failure of a single image — including
     unexpected exceptions — downgrades that image to a marker; the delivery
     itself never fails. Beyond ``max_per_delivery`` images the newest are
-    kept and the omission is reported.
+    kept and the omission is reported. Of images that together are more than
+    ``max_total_bytes`` the newest are kept too, and each one left out gets
+    a marker of its own. ``DOWNLOADS_AT_ONCE`` run at a time; the time one
+    may take starts when its own download does.
     """
     slots: list[tuple[str, dict, str]] = []
     for msg in messages:
@@ -258,17 +269,19 @@ async def images_for(
         slots = slots[-options.max_per_delivery :]
     parts: list[tuple[int, ImagePart]] = []
     markers: list[tuple[int, str]] = []
+    gate = asyncio.Semaphore(DOWNLOADS_AT_ONCE)
 
     async def one(order: int, tag: str, msg: dict, key: str) -> None:
         try:
-            outcome = await download_image(
-                api,
-                str(msg.get("message_id") or ""),
-                key,
-                options=options,
-                cache=cache,
-                tag=tag,
-            )
+            async with gate:
+                outcome = await download_image(
+                    api,
+                    str(msg.get("message_id") or ""),
+                    key,
+                    options=options,
+                    cache=cache,
+                    tag=tag,
+                )
         except Exception as exc:
             logger.warning(
                 "image download raised", tag=tag, error=type(exc).__name__
@@ -282,7 +295,16 @@ async def images_for(
     await asyncio.gather(
         *(one(i, tag, msg, key) for i, (tag, msg, key) in enumerate(slots))
     )
-    ordered_parts = [part for _o, part in sorted(parts, key=lambda p: p[0])]
+    total = 0
+    kept: list[tuple[int, ImagePart]] = []
+    for order, part in sorted(parts, key=lambda p: p[0], reverse=True):  # newest first
+        encoded = part.url.partition(",")[2]
+        total += len(encoded) * 3 // 4 - encoded[-2:].count("=")  # the picture's bytes
+        if total > options.max_total_bytes:
+            markers.append((order, _marker("too_much", slots[order][0])))
+        else:
+            kept.append((order, part))
+    ordered_parts = [part for _o, part in sorted(kept, key=lambda p: p[0])]
     ordered_markers = [mark for _o, mark in sorted(markers, key=lambda m: m[0])]
     if omitted:
         ordered_markers.append(

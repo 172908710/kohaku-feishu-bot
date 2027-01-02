@@ -471,17 +471,17 @@ class TestInbound:
         await hub.on_event({"header": {"event_type": "other.event"}})
         assert hub._stored_count == 0
 
-    async def test_group_unmentioned_not_stored_by_default(self, tmp_path):
+    async def test_group_unmentioned_not_stored_when_switched_off(self, tmp_path):
         hub, _api, store, settings = _make_hub(tmp_path)
         settings.allow_chat(CHAT)
+        settings.set_store_unmentioned(False)
         await hub.on_event(_event(chat_type="group", text="no mention"))
         assert store.range("group:" + CHAT, 0) == []
         assert hub._wakeups == set() or True
 
-    async def test_group_unmentioned_stored_when_toggled(self, tmp_path):
+    async def test_group_unmentioned_stored_by_default(self, tmp_path):
         hub, _api, store, settings = _make_hub(tmp_path)
         settings.allow_chat(CHAT)
-        settings.set_store_unmentioned(True)
         await hub.on_event(_event(chat_type="group", text="no mention"))
         rows = store.range("group:" + CHAT, 0)
         assert len(rows) == 1

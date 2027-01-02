@@ -191,6 +191,60 @@ class TestImagesFor:
         assert [p.source_name for p in parts] == ["m1.2", "m1.3"]
         assert any("1 older images" in m for m in markers)
 
+    def test_twenty_of_one_delivery_and_together_what_eight_could_be(self):
+        options = ImageOptions()
+        assert options.max_per_delivery == 20
+        assert options.max_total_bytes == 8 * media_mod.MAX_IMAGE_BYTES
+
+    @pytest.mark.parametrize(("room", "kept"), [(0, ["m1.2", "m1.3"]), (-1, ["m1.3"])])
+    async def test_images_too_large_together_keep_the_newest(self, cache_root, room, kept):
+        api = FakeApi()
+        msgs = [self._msg(seq=1, mid="om_1", keys=("k1", "k2", "k3"))]
+        parts, markers = await images_for(
+            api, msgs, _options(max_total_bytes=2 * len(PNG) + room), cache=None
+        )
+        assert [p.source_name for p in parts] == kept
+        left_out = [f"m1.{n}" for n in (1, 2, 3) if f"m1.{n}" not in kept]
+        # each one left out is named, in the order of the messages
+        assert markers == [f"[图片 {tag}:这批图加起来太大 这张没有读]" for tag in left_out]
+
+    async def test_too_large_together_is_said_of_one_that_was_fetched(self, cache_root):
+        """Beyond the count the oldest is not fetched at all; of the three that are,
+        the oldest is the one too many, and it is named by its own place."""
+        api = FakeApi()
+        msgs = [self._msg(seq=1, mid="om_1", keys=("k1", "k2", "k3", "k4"))]
+        parts, markers = await images_for(
+            api, msgs, _options(max_per_delivery=3, max_total_bytes=2 * len(PNG)), cache=None
+        )
+        assert sorted(c[1] for c in api.calls) == ["k2", "k3", "k4"]
+        assert [p.source_name for p in parts] == ["m1.3", "m1.4"]
+        assert markers[0] == "[图片 m1.2:这批图加起来太大 这张没有读]"
+        assert len(markers) == 2 and "1 older images" in markers[1]
+
+    async def test_twenty_are_fetched_eight_at_a_time(self, cache_root):
+        """As many at once as a delivery could have before: twenty at once would
+        share the line, and more of them would run out of their time."""
+        assert media_mod.DOWNLOADS_AT_ONCE == 8
+        running: list[int] = []
+        most: list[int] = []
+
+        class Counting(FakeApi):
+            async def download_resource(self, message_id, file_key, *, max_bytes=..., **kw):
+                running.append(1)
+                most.append(len(running))
+                try:
+                    await asyncio.sleep(0.01)
+                    return await super().download_resource(message_id, file_key)
+                finally:
+                    running.pop()
+
+        keys = tuple(f"k{n}" for n in range(1, 21))
+        parts, markers = await images_for(
+            Counting(), [self._msg(keys=keys)], _options(max_per_delivery=20), cache=None
+        )
+        assert len(parts) == 20 and markers == []
+        assert max(most) == 8
+
     async def test_parts_and_markers_keep_message_order(self, cache_root):
         # Two messages, first fails, second succeeds: parts come back in
         # message order with their tags, and so do markers (round-6 #7).

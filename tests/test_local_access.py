@@ -32,7 +32,8 @@ from tests.chat_env import CHAT_TEMPLATE, CID, engine_in, of_role, refused, say,
 world = chat_env.world
 
 TALKING = {"feishu_send", "feishu_history"}
-OURS = TALKING | {"feishu_draw"}  # all a chat AI is ever offered here
+DOCS = {"feishu_docs_change", "feishu_docs_find", "feishu_docs_read"}
+OURS = TALKING | DOCS | {"feishu_draw"}  # all an AI is ever offered here
 AI = "feishu-alice"
 MANIFEST = Path(__file__).parent.parent / "kohaku.yaml"
 

@@ -1,6 +1,6 @@
 [project]
 name = "kohaku-feishu-bot"
-version = "0.3.3"
+version = "0.3.4"
 description = "Feishu (Lark) bot integration for KohakuTerrarium. Built on KohakuTerrarium: https://github.com/Kohaku-Lab/KohakuTerrarium"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -11,6 +11,7 @@ dependencies = [
     "websockets>=15",
     "kohakuterrarium>=3.0.0rc1,<4",
     "kohakuvault>=1.1.0,<2",
+    "cryptography>=42",
 ]
 
 [project.scripts]
