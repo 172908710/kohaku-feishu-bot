@@ -491,6 +491,14 @@ def test_the_admin_note_names_the_files_of_a_grant_as_they_are_written():
     assert "**都不加密**" not in text
 
 
+def test_the_admin_note_promises_no_list_of_who_allowed_it():
+    """The page had one once, and the note went on telling of it."""
+    text = read(ADMIN_NOTE)
+    assert "设置页列出谁授权" not in text and "没有授权名单" in text
+    for words in ("他的文档授权也一起取消", "同事给的文档授权（"):  # noqa: RUF001
+        assert words in page_text()
+
+
 @pytest.mark.parametrize("path", [README, ADMIN_NOTE], ids=lambda p: p.name)
 def test_the_documents_say_which_changes_were_not_tried_on_real_feishu(path):
     """Two kinds were, in a document; the others were not, and a reader is told."""
